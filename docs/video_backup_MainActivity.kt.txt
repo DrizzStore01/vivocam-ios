@@ -1,0 +1,268 @@
+package com.vivocam.ios
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.HapticFeedbackConstants
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.*
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.*
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var preview: PreviewView
+    private lateinit var shutter: ImageView
+    private lateinit var thumb: ImageView
+    private lateinit var focusRing: ImageView
+    private lateinit var txtTimer: TextView
+    private lateinit var btnFlash: TextView
+    private lateinit var btnHq: TextView
+    private lateinit var modePhoto: TextView
+    private lateinit var modeVideo: TextView
+    private val zooms by lazy { listOf(findViewById<TextView>(R.id.z1), findViewById<TextView>(R.id.z2), findViewById<TextView>(R.id.z3)) }
+
+    private var provider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var videoMode = false
+    private var flashMode = ImageCapture.FLASH_MODE_OFF
+    private var maxQuality = true
+    private val ui = Handler(Looper.getMainLooper())
+    private var recStart = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            val s = (SystemClock.elapsedRealtime() - recStart) / 1000
+            txtTimer.text = String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
+            ui.postDelayed(this, 500)
+        }
+    }
+
+    private val perms = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        preview = findViewById(R.id.preview)
+        shutter = findViewById(R.id.shutter)
+        thumb = findViewById(R.id.thumb)
+        focusRing = findViewById(R.id.focusRing)
+        txtTimer = findViewById(R.id.txtTimer)
+        btnFlash = findViewById(R.id.btnFlash)
+        btnHq = findViewById(R.id.btnHdr)
+        modePhoto = findViewById(R.id.modePhoto)
+        modeVideo = findViewById(R.id.modeVideo)
+
+        shutter.setOnClickListener { if (videoMode) toggleRecord() else takePhoto() }
+        findViewById<View>(R.id.btnFlip).setOnClickListener {
+            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            bind()
+        }
+        btnFlash.setOnClickListener { cycleFlash() }
+        btnHq.setOnClickListener {
+            maxQuality = !maxQuality
+            btnHq.setTextColor(if (maxQuality) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+            toast(if (maxQuality) "Kualitas maksimal" else "Mode cepat")
+            bind()
+        }
+        modePhoto.setOnClickListener { setMode(false) }
+        modeVideo.setOnClickListener { setMode(true) }
+        zooms.forEachIndexed { i, v -> v.setOnClickListener { setZoom(listOf(1f, 2f, 4f)[i]) } }
+        thumb.setOnClickListener { Toast.makeText(this, "Buka Galeri untuk lihat hasil", Toast.LENGTH_SHORT).show() }
+
+        val sg = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                val c = camera ?: return true
+                val z = c.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                setZoom(z * d.scaleFactor)
+                return true
+            }
+        })
+        preview.setOnTouchListener { v, e ->
+            sg.onTouchEvent(e)
+            if (e.action == android.view.MotionEvent.ACTION_UP && e.pointerCount == 1 && !sg.isInProgress) {
+                focusAt(e.x, e.y); v.performClick()
+            }
+            true
+        }
+
+        if (perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) start()
+        else requestPermissions(perms, 1)
+    }
+
+    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
+        super.onRequestPermissionsResult(rc, p, r)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) start()
+        else { toast("Izin kamera diperlukan"); finish() }
+    }
+
+    private fun start() {
+        val f = ProcessCameraProvider.getInstance(this)
+        f.addListener({ provider = f.get(); bind() }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun bind() {
+        val p = provider ?: return
+        p.unbindAll()
+        val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+        val pv = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+        imageCapture = ImageCapture.Builder()
+            .setCaptureMode(if (maxQuality) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setJpegQuality(98)
+            .setFlashMode(flashMode)
+            .build()
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.FHD, Quality.HD, Quality.SD)))
+            .build()
+        videoCapture = VideoCapture.withOutput(recorder)
+        try {
+            camera = try {
+                p.bindToLifecycle(this, selector, pv, imageCapture!!, videoCapture!!)
+            } catch (e: Exception) {
+                p.unbindAll()
+                if (videoMode) p.bindToLifecycle(this, selector, pv, videoCapture!!)
+                else p.bindToLifecycle(this, selector, pv, imageCapture!!)
+            }
+            camera?.cameraControl?.setLinearZoom(0f)
+            updateZoomUi(1f)
+        } catch (e: Exception) { toast("Gagal buka kamera: ${e.message}") }
+    }
+
+    private fun setMode(video: Boolean) {
+        if (recording != null) return
+        videoMode = video
+        modePhoto.setTextColor(if (video) 0xFFFFFFFF.toInt() else 0xFFFFD60A.toInt())
+        modeVideo.setTextColor(if (video) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+        shutter.setImageResource(if (video) R.drawable.shutter_video else R.drawable.shutter_photo)
+        shutter.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        bind()
+    }
+
+    private fun cycleFlash() {
+        flashMode = when (flashMode) {
+            ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+            else -> ImageCapture.FLASH_MODE_OFF
+        }
+        imageCapture?.flashMode = flashMode
+        btnFlash.text = when (flashMode) {
+            ImageCapture.FLASH_MODE_AUTO -> "⚡A"
+            ImageCapture.FLASH_MODE_ON -> "⚡"
+            else -> "⚡̸"
+        }
+        btnFlash.setTextColor(if (flashMode == ImageCapture.FLASH_MODE_OFF) 0xFFFFFFFF.toInt() else 0xFFFFD60A.toInt())
+        // torch for video
+        camera?.cameraControl?.enableTorch(videoMode && flashMode == ImageCapture.FLASH_MODE_ON)
+    }
+
+    private fun setZoom(ratio: Float) {
+        val c = camera ?: return
+        val st = c.cameraInfo.zoomState.value ?: return
+        val r = ratio.coerceIn(st.minZoomRatio, st.maxZoomRatio)
+        c.cameraControl.setZoomRatio(r)
+        updateZoomUi(r)
+    }
+
+    private fun updateZoomUi(r: Float) {
+        val labels = listOf(1f, 2f, 4f)
+        val active = labels.indices.minByOrNull { Math.abs(labels[it] - r) } ?: 0
+        zooms.forEachIndexed { i, v ->
+            val on = i == active
+            v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else labels[i].toInt().toString()
+            v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+        }
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val c = camera ?: return
+        val pt = preview.meteringPointFactory.createPoint(x, y)
+        c.cameraControl.startFocusAndMetering(
+            FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
+                .setAutoCancelDuration(4, TimeUnit.SECONDS).build())
+        focusRing.x = preview.x + x - focusRing.width / 2
+        focusRing.y = preview.y + y - focusRing.height / 2
+        focusRing.visibility = View.VISIBLE
+        focusRing.alpha = 1f
+        focusRing.scaleX = 1.4f; focusRing.scaleY = 1.4f
+        focusRing.animate().scaleX(1f).scaleY(1f).setDuration(200).withEndAction {
+            focusRing.animate().alpha(0f).setStartDelay(800).setDuration(300).start()
+        }.start()
+    }
+
+    private fun name() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+
+    private fun takePhoto() {
+        val ic = imageCapture ?: return
+        shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        preview.animate().alpha(0.2f).setDuration(60).withEndAction { preview.animate().alpha(1f).setDuration(120).start() }.start()
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_${name()}")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/VivoCam")
+        }
+        val opts = ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv).build()
+        ic.takePicture(opts, ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(o: ImageCapture.OutputFileResults) { o.savedUri?.let { showThumb(it) } }
+            override fun onError(e: ImageCaptureException) { toast("Gagal: ${e.message}") }
+        })
+    }
+
+    private fun toggleRecord() {
+        val vc = videoCapture ?: return
+        val cur = recording
+        if (cur != null) { cur.stop(); return }
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "VID_${name()}")
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/VivoCam")
+        }
+        val out = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(cv).build()
+        var pending = vc.output.prepareRecording(this, out)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) pending = pending.withAudioEnabled()
+        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
+            when (ev) {
+                is VideoRecordEvent.Start -> {
+                    shutter.setImageResource(R.drawable.shutter_recording)
+                    txtTimer.visibility = View.VISIBLE
+                    recStart = SystemClock.elapsedRealtime(); ui.post(tick)
+                }
+                is VideoRecordEvent.Finalize -> {
+                    ui.removeCallbacks(tick)
+                    txtTimer.visibility = View.INVISIBLE
+                    shutter.setImageResource(R.drawable.shutter_video)
+                    recording = null
+                    if (!ev.hasError()) showThumb(ev.outputResults.outputUri) else toast("Rekam gagal")
+                }
+            }
+        }
+    }
+
+    private fun showThumb(uri: Uri) {
+        try {
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 29) contentResolver.loadThumbnail(uri, android.util.Size(160, 160), null) else null
+            if (bmp != null) thumb.setImageBitmap(bmp) else thumb.setImageURI(uri)
+        } catch (e: Exception) { /* ignore */ }
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+}

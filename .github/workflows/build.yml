@@ -1,0 +1,27 @@
+name: Build Release APK
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Generate keystore
+        run: |
+          keytool -genkeypair -keystore $RUNNER_TEMP/ci.jks -alias vivocam -keyalg RSA -keysize 2048 -validity 10000 -storepass vivocam123 -keypass vivocam123 -dname "CN=VivoCam"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/ci.jks" >> $GITHUB_ENV
+          echo "KEYSTORE_PASS=vivocam123" >> $GITHUB_ENV
+      - name: Build release
+        run: gradle assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VivoCamIOS-release
+          path: app/build/outputs/apk/release/*.apk
