@@ -379,11 +379,11 @@ class MainActivity : AppCompatActivity() {
         val shot = Shot(liveOn)
         val cam = camera
         val flashWillFire = lensFacing == CameraSelector.LENS_FACING_BACK && cam?.cameraInfo?.hasFlashUnit() == true &&
-            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 75))
+            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 85))
         if (shot.withLive) {
             shutter.alpha = 0.5f
             setBadge(true)
-            val postNs = if (flashWillFire) 1_100_000_000L else 1_500_000_000L
+            val postNs = if (flashWillFire) 1_200_000_000L else 1_500_000_000L
             val ok = live.begin(postNs, flashWillFire) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
                 runOnUiThread { endBusy() }

@@ -4,11 +4,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.camera.core.ImageProxy
-import kotlin.math.abs
 
 class Frame(val ts: Long, val data: ByteArray, val luma: Int)
 
-/** Ring buffer of preview frames (I420) + full flash cycle capture + main-flash burst frame injection. */
+/**
+ * Ring buffer of preview frames (I420).
+ * When flash is used, anchors the video start to the exact moment the pre-flash actually turns on
+ * (dropping the dead delay after pressing the shutter), injects the fast main-flash burst in the middle,
+ * and records ~1.2s after the main flash finishes.
+ */
 class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
     var width = 0; private set
     var height = 0; private set
@@ -24,9 +28,12 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         val startedAt: Long,
         val postNs: Long,
         val withFlash: Boolean,
+        val baselineLuma: Int,
         val onDone: (List<Frame>, Long) -> Unit
     ) {
+        var preFlashOnTs = 0L
         var photoTs = 0L
+        var photoReady = false
         var burstFrame: Frame? = null
     }
 
@@ -45,8 +52,16 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         avgLuma = luma
         val f = Frame(now, data, luma)
         val s = session
-        if (s != null) s.frames.add(f)
-        else {
+        if (s != null) {
+            s.frames.add(f)
+            // Detect the exact moment pre-flash actually turns on after shutter press
+            if (s.withFlash && s.preFlashOnTs == 0L && now >= s.startedAt) {
+                val threshold = maxOf(s.baselineLuma + 14, (s.baselineLuma * 130) / 100 + 6)
+                if (luma >= threshold) {
+                    s.preFlashOnTs = now
+                }
+            }
+        } else {
             ring.addLast(f)
             while (ring.isNotEmpty() && now - ring.first().ts > preNs + 200_000_000L) ring.removeFirst()
         }
@@ -55,18 +70,20 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     @Synchronized fun begin(postNs: Long, withFlash: Boolean, onDone: (List<Frame>, Long) -> Unit): Boolean {
         if (session != null) return false
-        // Keep ~1.0s before shutter when flash is used (so 1.0s pre + ~1.2s pre-flash + burst + 1.0s post fits nicely)
-        val keepPre = if (withFlash) 900_000_000L else preNs
         val now = System.nanoTime()
+        val baseLuma = ring.lastOrNull()?.luma ?: avgLuma
+        // For non-flash shots keep 1.5s pre-shutter; for flash shots only keep a tiny tail in case pre-flash is instant
+        val keepPre = if (withFlash) 250_000_000L else preNs
         val initial = ring.filter { now - it.ts <= keepPre }
-        session = Session(ArrayList(initial), now, postNs, withFlash, onDone)
+        session = Session(ArrayList(initial), now, postNs, withFlash, baseLuma, onDone)
         ring.clear()
         return true
     }
 
     /**
-     * Marks the exact moment the high-res JPEG was captured and optionally injects the real flash-lit JPEG
-     * into the video stream so the fast main-flash pop is clearly visible in the Live Photo video.
+     * Called when ImageCapture finishes taking the main-flash high-res JPEG.
+     * Decodes the flash-lit JPEG into an I420 burst frame before marking photoReady = true
+     * so checkDone() never finishes before the main flash burst is ready.
      */
     fun markPhotoWithJpeg(ts: Long, jpegBytes: ByteArray?) {
         val w: Int; val h: Int; val withFlash: Boolean
@@ -80,8 +97,11 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         }
         synchronized(this) {
             val s = session ?: return
-            s.photoTs = ts
-            s.burstFrame = injected
+            // Use current nanoTime as the end-of-main-flash anchor so postNs (1.2s) is recorded AFTER the JPEG arrives
+            val doneTs = System.nanoTime()
+            s.photoTs = doneTs
+            s.burstFrame = injected?.let { Frame(doneTs, it.data, it.luma) }
+            s.photoReady = true
         }
     }
 
@@ -89,48 +109,68 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     private fun checkDone(now: Long) {
         val s = session ?: return
-        val timeout = now - s.startedAt > 8_000_000_000L
-        if (s.photoTs == 0L && !timeout) return
+        // Give flash capture up to 14s total (some phones take 2-4s for pre-flash AF/AE + main flash capture)
+        val timeout = now - s.startedAt > 14_000_000_000L
+        if (!s.photoReady && !timeout) return
         val pts = if (s.photoTs != 0L) s.photoTs else now
         if (now - pts < s.postNs && !timeout) return
         session = null
 
-        // When flash is active, keep everything from session start (includes pre-shutter + entire 1-1.5s pre-flash + main flash + post)
-        val lo = if (s.withFlash) s.startedAt - 900_000_000L else pts - preNs
         val hi = pts + s.postNs
+        val lo = if (s.withFlash) {
+            // Start the video right when the pre-flash actually turns on (minus ~120ms lead-in).
+            // If pre-flash onset wasn't detected by luma jump, fall back to ~1.35s before main flash.
+            val pfStart = if (s.preFlashOnTs != 0L) {
+                s.preFlashOnTs - 120_000_000L
+            } else {
+                maxOf(s.startedAt, pts - 1_350_000_000L)
+            }
+            // Cap pre-flash duration to at most 1.55s before main flash so clip stays tight (~3s total)
+            maxOf(pfStart, pts - 1_550_000_000L)
+        } else {
+            pts - preNs
+        }
+
         val raw = s.frames.filter { it.ts in lo..hi }.toMutableList()
 
-        // Inject the fast main-flash burst frames (brief dark dip before main flash + bright main flash pop)
+        // Inject the iPhone-style fast main-flash pop right at `pts` (end of pre-flash -> brief dip -> bright main flash -> post-flash)
         val burst = s.burstFrame
         if (s.withFlash && burst != null && raw.isNotEmpty()) {
-            // Find where the ISP paused preview stream for the main flash capture
-            var insertIdx = raw.indexOfFirst { it.ts >= pts }
+            // Remove any frozen/duplicate preview frames right inside the main-flash burst window [pts - 90ms .. pts + 90ms]
+            raw.removeAll { it.ts in (pts - 90_000_000L)..(pts + 90_000_000L) }
+            var insertIdx = raw.indexOfFirst { it.ts > pts }
             if (insertIdx < 0) insertIdx = raw.size
-            val prevTs = if (insertIdx > 0) raw[insertIdx - 1].ts else pts - 90_000_000L
-            val nextTs = if (insertIdx < raw.size) raw[insertIdx].ts else pts + 90_000_000L
 
-            // 1) Brief pre-flash turn-off dip (~35ms before main flash pop, just like iPhone)
             val dipSource = if (insertIdx > 0) raw[insertIdx - 1] else burst
-            val dipData = dipSource.data.clone()
             val yLen = width * height
-            for (i in 0 until yLen) {
-                dipData[i] = ((dipData[i].toInt() and 0xFF) * 55 / 100).toByte()
-            }
-            val dipTs = (prevTs + (pts - prevTs) / 3).coerceAtLeast(prevTs + 10_000_000L)
-            val popTs1 = (dipTs + 30_000_000L).coerceAtMost(nextTs - 20_000_000L).coerceAtLeast(dipTs + 10_000_000L)
-            val popTs2 = (popTs1 + 30_000_000L).coerceAtMost(nextTs - 5_000_000L).coerceAtLeast(popTs1 + 10_000_000L)
 
-            // 2) Bright main-flash pop frame (slightly boosted luminance at peak flash + actual captured flash frame)
+            // 1) Brief pre-flash turn-off dip (~50ms before main flash pop, just like iPhone turns off pre-flash before main strobe)
+            val dipData = dipSource.data.clone()
+            for (i in 0 until yLen) {
+                dipData[i] = ((dipData[i].toInt() and 0xFF) * 42 / 100).toByte()
+            }
+
+            // 2) Peak main-flash strobe frame (brightest flash pop)
             val flashPeakData = burst.data.clone()
             for (i in 0 until yLen) {
                 val yv = (flashPeakData[i].toInt() and 0xFF)
-                flashPeakData[i] = (yv + (255 - yv) * 28 / 100).coerceIn(0, 255).toByte()
+                flashPeakData[i] = (yv + (255 - yv) * 38 / 100).coerceIn(0, 255).toByte()
+            }
+
+            // 3) Second main-flash frame (actual flash-lit capture)
+            val flashHoldData = burst.data.clone()
+            for (i in 0 until yLen) {
+                val yv = (flashHoldData[i].toInt() and 0xFF)
+                flashHoldData[i] = (yv + (255 - yv) * 18 / 100).coerceIn(0, 255).toByte()
             }
 
             val toInsert = listOf(
-                Frame(dipTs, dipData, (dipSource.luma * 55 / 100)),
-                Frame(popTs1, flashPeakData, 220),
-                Frame(popTs2, burst.data, burst.luma)
+                Frame(pts - 75_000_000L, dipData, (dipSource.luma * 42 / 100)),
+                Frame(pts - 42_000_000L, dipData.clone(), (dipSource.luma * 42 / 100)),
+                Frame(pts - 10_000_000L, flashPeakData, 235),
+                Frame(pts + 22_000_000L, flashPeakData.clone(), 235),
+                Frame(pts + 54_000_000L, flashHoldData, 205),
+                Frame(pts + 85_000_000L, burst.data, burst.luma)
             )
             raw.addAll(insertIdx, toInsert)
             raw.sortBy { it.ts }
@@ -140,7 +180,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         s.onDone(raw, offUs)
     }
 
-    /** Converts the captured JPEG (sensor orientation) into an I420 frame matching the ImageAnalysis buffer (w x h). */
+    /** Converts the captured JPEG into an I420 frame matching the ImageAnalysis buffer (w x h). */
     private fun decodeJpegToI420Frame(jpeg: ByteArray, targetW: Int, targetH: Int, ts: Long): Frame? {
         var bmp: Bitmap? = null
         var scaled: Bitmap? = null
@@ -154,7 +194,6 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
             }
             val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
             bmp = decoded
-            // Match sensor orientation of ImageAnalysis buffer
             val srcB = if ((decoded.width > decoded.height) != (targetW > targetH)) {
                 val m = Matrix().apply { postRotate(90f) }
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also { if (it != decoded) decoded.recycle() }
