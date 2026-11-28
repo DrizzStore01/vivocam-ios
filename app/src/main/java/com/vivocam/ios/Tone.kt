@@ -159,16 +159,16 @@ object Tone {
     }
 
     /**
-     * Fast in-place iPhone tone + skin-aware grading + low-light shadow lift for I420 video frames.
+     * Fast in-place iPhone tone + skin-aware grading + low-light shadow lift for an entire I420 video clip
+     * using a single consistent LUT across all frames (prevents brightness flicker between frames).
      */
-    fun applyYuvI420(data: ByteArray, w: Int, h: Int, avgLuma: Int) {
+    fun applyYuvI420Clip(frames: List<Frame>, w: Int, h: Int, clipAvgLuma: Int) {
         val ySize = w * h
         val uvSize = (w / 2) * (h / 2)
         val uOff = ySize
         val vOff = ySize + uvSize
 
-        // Adaptive gamma if the frame is dark (e.g. pre/post flash in low light) so video remains visible & clear
-        val darkBoost = if (avgLuma < 75) (0.72f + 0.21f * (avgLuma / 75f)).coerceIn(0.72f, 0.93f) else MID_GAMMA
+        val darkBoost = if (clipAvgLuma < 75) (0.76f + 0.17f * (clipAvgLuma / 75f)).coerceIn(0.76f, 0.93f) else MID_GAMMA
         val yLut = IntArray(256) { i ->
             val x = (i / 255f).coerceIn(0f, 1f)
             val a = x.pow(darkBoost)
@@ -178,25 +178,27 @@ object Tone {
             (lifted * 255f + 0.5f).toInt().coerceIn(0, 255)
         }
 
-        for (i in 0 until ySize) {
-            val yVal = data[i].toInt() and 0xFF
-            data[i] = yLut[yVal].toByte()
-        }
-
-        // Skin-aware chroma grading + iPhone warm tint on U (Cb) and V (Cr) planes
-        for (i in 0 until uvSize) {
-            val cb = data[uOff + i].toInt() and 0xFF
-            val cr = data[vOff + i].toInt() and 0xFF
-            val du = cb - 128f
-            val dv = cr - 128f
-            val isSkin = cb in 75..128 && cr in 132..176
-            val sat = if (isSkin) 1.02f else 1.15f
-            val warmU = if (isSkin) -3.0f else -2.2f
-            val warmV = if (isSkin) 2.8f else 2.2f
-            val nu = (128f + du * sat + warmU).toInt().coerceIn(0, 255)
-            val nv = (128f + dv * sat + warmV).toInt().coerceIn(0, 255)
-            data[uOff + i] = nu.toByte()
-            data[vOff + i] = nv.toByte()
+        for (f in frames) {
+            val data = f.data
+            if (data.size < ySize + uvSize * 2) continue
+            for (i in 0 until ySize) {
+                val yVal = data[i].toInt() and 0xFF
+                data[i] = yLut[yVal].toByte()
+            }
+            for (i in 0 until uvSize) {
+                val cb = data[uOff + i].toInt() and 0xFF
+                val cr = data[vOff + i].toInt() and 0xFF
+                val du = cb - 128f
+                val dv = cr - 128f
+                val isSkin = cb in 75..128 && cr in 132..176
+                val sat = if (isSkin) 1.02f else 1.15f
+                val warmU = if (isSkin) -3.0f else -2.2f
+                val warmV = if (isSkin) 2.8f else 2.2f
+                val nu = (128f + du * sat + warmU).toInt().coerceIn(0, 255)
+                val nv = (128f + dv * sat + warmV).toInt().coerceIn(0, 255)
+                data[uOff + i] = nu.toByte()
+                data[vOff + i] = nv.toByte()
+            }
         }
     }
 }

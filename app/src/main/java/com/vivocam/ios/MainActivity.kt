@@ -526,8 +526,9 @@ class MainActivity : AppCompatActivity() {
                 val frames = shot.frames
                 if (shot.withLive && frames != null && frames.size >= 6) {
                     val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
-                    if (LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, useTone)) {
-                        jpeg = MotionPhoto.build(jpeg, mp4.readBytes(), shot.offUs)
+                    val mappedOffUs = LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, useTone, shot.offUs)
+                    if (mappedOffUs >= 0L) {
+                        jpeg = MotionPhoto.build(jpeg, mp4.readBytes(), mappedOffUs)
                         isLive = true
                     }
                 }

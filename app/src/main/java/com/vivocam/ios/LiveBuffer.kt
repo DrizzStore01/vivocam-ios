@@ -6,7 +6,7 @@ class Frame(val ts: Long, val data: ByteArray, val luma: Int)
 
 /**
  * 30fps ring buffer of preview frames (I420).
- * Pure camera stream frames only (no rotated JPEG injection), preserving exact sensor orientation.
+ * Pure camera stream frames only, preserving exact sensor orientation.
  */
 class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
     var width = 0; private set
@@ -54,13 +54,14 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
     }
 
     /**
-     * When fromStartOnly = true (used for flash Live Photo), the clip starts right when begin() is called
-     * (which is triggered the moment pre-flash turns on) so pre-shutter dark delay is never included.
+     * When fromStartOnly = true (used for flash Live Photo), the clip starts right when begin() is called.
+     * When fromStartOnly = false (used for normal No-Flash Live Photo), all pre-shutter frames in `ring` (~1.5s)
+     * are preserved from `startedAt - preNs` all the way to `photoTs + postNs`.
      */
     @Synchronized fun begin(postNs: Long, fromStartOnly: Boolean, onDone: (List<Frame>, Long) -> Unit): Boolean {
         if (session != null) return false
         val now = System.nanoTime()
-        val initial = if (fromStartOnly) emptyList() else ring.toList()
+        val initial = if (fromStartOnly) emptyList() else ring.filter { now - it.ts <= preNs }
         session = Session(ArrayList(initial), now, postNs, fromStartOnly, onDone)
         ring.clear()
         return true
@@ -82,7 +83,9 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         if (now - pts < s.postNs && !timeout) return
         session = null
 
-        val lo = if (s.fromStartOnly) s.startedAt else (pts - preNs)
+        // For No-Flash shots, keep from (startedAt - preNs) so the 1.5s before shutter press is NEVER discarded
+        // even if ImageCapture took 500-900ms to finish AF/AE and deliver the JPEG.
+        val lo = if (s.fromStartOnly) s.startedAt else minOf(s.startedAt - preNs, pts - preNs)
         val hi = pts + s.postNs
         val clip = s.frames.filter { it.ts in lo..hi }
 
@@ -93,7 +96,6 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
             for (f in clip) {
                 val dtMs = (f.ts - peakTs) / 1_000_000L
                 if (dtMs in -20..160) {
-                    // Main flash pop boost on the actual camera frame (never rotates or freezes)
                     for (i in 0 until yLen) {
                         val yv = f.data[i].toInt() and 0xFF
                         f.data[i] = (yv + (255 - yv) * 32 / 100).coerceIn(0, 255).toByte()
@@ -118,14 +120,16 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     private fun readPlane(p: ImageProxy.PlaneProxy, out: ByteArray, off: Int, pw: Int, ph: Int) {
         val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
-        if (ps == 1 && rs == pw) {
-            buf.position(0)
-            buf.get(out, off, pw * ph)
-            return
-        }
         for (r in 0 until ph) {
-            if (ps == 1) { buf.position(r * rs); buf.get(out, off + r * pw, pw) }
-            else for (c in 0 until pw) out[off + r * pw + c] = buf.get(r * rs + c * ps)
+            val rowStart = r * rs
+            if (ps == 1) {
+                buf.position(rowStart)
+                buf.get(out, off + r * pw, pw)
+            } else {
+                for (c in 0 until pw) {
+                    out[off + r * pw + c] = buf.get(rowStart + c * ps)
+                }
+            }
         }
     }
 }
