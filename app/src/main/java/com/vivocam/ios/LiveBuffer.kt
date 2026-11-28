@@ -152,12 +152,13 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
             while (bounds.outWidth / (sample * 2) >= targetW && bounds.outHeight / (sample * 2) >= targetH) {
                 sample *= 2
             }
-            bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            bmp = decoded
             // Match sensor orientation of ImageAnalysis buffer
-            val srcB = if ((bmp.width > bmp.height) != (targetW > targetH)) {
+            val srcB = if ((decoded.width > decoded.height) != (targetW > targetH)) {
                 val m = Matrix().apply { postRotate(90f) }
-                Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also { if (it != bmp) bmp.recycle() }
-            } else bmp
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also { if (it != decoded) decoded.recycle() }
+            } else decoded
             bmp = srcB
             scaled = Bitmap.createScaledBitmap(srcB, targetW, targetH, true)
             val px = IntArray(targetW * targetH)
