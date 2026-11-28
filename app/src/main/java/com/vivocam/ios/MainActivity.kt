@@ -377,10 +377,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun capture(ic: ImageCapture) {
         val shot = Shot(liveOn)
+        val cam = camera
+        val flashWillFire = lensFacing == CameraSelector.LENS_FACING_BACK && cam?.cameraInfo?.hasFlashUnit() == true &&
+            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 75))
         if (shot.withLive) {
             shutter.alpha = 0.5f
             setBadge(true)
-            val ok = live.begin(1_500_000_000L, 0L) { frames, off ->
+            val postNs = if (flashWillFire) 1_100_000_000L else 1_500_000_000L
+            val ok = live.begin(postNs, flashWillFire) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
                 runOnUiThread { endBusy() }
                 finishShot(shot)
@@ -389,12 +393,12 @@ class MainActivity : AppCompatActivity() {
         }
         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val moment = System.nanoTime() - 120_000_000L
-                if (shot.withLive) live.markPhoto(moment)
+                val moment = System.nanoTime()
                 runOnUiThread { flashScreen(); if (!shot.withLive) endBusy() }
                 try {
                     val buf = image.planes[0].buffer
                     val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                    if (shot.withLive) live.markPhotoWithJpeg(moment, bytes)
                     val rot = image.imageInfo.rotationDegrees
                     val f = File(cacheDir, "cap_${System.nanoTime()}.jpg")
                     f.writeBytes(bytes)
