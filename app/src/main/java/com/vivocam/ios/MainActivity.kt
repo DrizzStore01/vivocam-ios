@@ -359,69 +359,143 @@ class MainActivity : AppCompatActivity() {
         val ready get() = (photo != null || failed) && (!withLive || frames != null)
     }
 
-    private fun endBusy() {
+    private fun endBusy(resetTorch: Boolean = false) {
         busy = false
         shutter.alpha = 1f
         setBadge(false)
+        if (resetTorch) {
+            camera?.cameraControl?.enableTorch(false)
+            imageCapture?.flashMode = flashMode
+        }
     }
 
     private fun takePhoto() {
         val ic = imageCapture ?: return
+        val cam = camera ?: return
         if (busy) return
         busy = true
         pressAnim()
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        ic.flashMode = flashMode
-        capture(ic)
+        val useIphoneFlashSequence = liveOn &&
+            lensFacing == CameraSelector.LENS_FACING_BACK &&
+            cam.cameraInfo.hasFlashUnit() &&
+            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 85))
+
+        if (useIphoneFlashSequence) {
+            runIphoneFlashLiveCapture(ic, cam)
+        } else {
+            ic.flashMode = flashMode
+            captureNormal(ic)
+        }
     }
 
-    private fun capture(ic: ImageCapture) {
+    /**
+     * Exact iPhone Live Photo flash choreography on uninterrupted 30fps video stream:
+     * 1) Turn on Pre-Flash -> start recording Live Photo video the moment Pre-Flash is lit (~1.15s of lit pre-flash video).
+     * 2) In the middle of the video, blink the flash OFF briefly (~95ms) and fire the fast Main Flash ON while capturing the photo.
+     * 3) Turn flash OFF right after capture and continue recording ~1.15s of post-flash video.
+     */
+    private fun runIphoneFlashLiveCapture(ic: ImageCapture, cam: Camera) {
+        shutter.alpha = 0.5f
+        setBadge(true)
+        // Disable HAL flash strobe so the camera ISP never freezes/interrupts the 30fps video stream
+        ic.flashMode = ImageCapture.FLASH_MODE_OFF
+        // Step 1: Turn on Pre-Flash
+        cam.cameraControl.enableTorch(true)
+
+        val shot = Shot(true)
+        // Wait 120ms for LED to physically light up, then begin recording the Live Photo clip right on the lit pre-flash
+        ui.postDelayed({
+            val ok = live.begin(postNs = 1_150_000_000L, fromStartOnly = true) { frames, off ->
+                synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
+                runOnUiThread { endBusy(true) }
+                finishShot(shot)
+            }
+            if (!ok) { endBusy(true); return@postDelayed }
+
+            // Lock AF/AE during the 1.15s pre-flash phase
+            val centerPt = preview.meteringPointFactory.createPoint(preview.width / 2f, preview.height / 2f)
+            cam.cameraControl.startFocusAndMetering(
+                FocusMeteringAction.Builder(centerPt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                    .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+            )
+
+            // Step 2: After 1.15s of pre-flash video, blink OFF briefly (~95ms) just like iPhone before the main flash pop
+            ui.postDelayed({
+                cam.cameraControl.enableTorch(false)
+                // Step 3: 95ms later, fire the fast Main Flash ON and take the photo right at the flash pop
+                ui.postDelayed({
+                    cam.cameraControl.enableTorch(true)
+                    ui.postDelayed({
+                        val popMoment = System.nanoTime()
+                        live.markPhoto(popMoment, withStrobeBoost = true)
+                        ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
+                            override fun onCaptureSuccess(image: ImageProxy) {
+                                // Step 4: Turn off flash right after capture so the remaining ~1.15s of video is post-flash
+                                runOnUiThread {
+                                    cam.cameraControl.enableTorch(false)
+                                    flashScreen()
+                                }
+                                saveCapturedProxyToShot(image, shot, true)
+                            }
+                            override fun onError(e: ImageCaptureException) {
+                                live.cancel()
+                                runOnUiThread { toast("Gagal: ${e.message}"); endBusy(true) }
+                            }
+                        })
+                    }, 70)
+                }, 95)
+            }, 1150)
+        }, 120)
+    }
+
+    private fun captureNormal(ic: ImageCapture) {
         val shot = Shot(liveOn)
-        val cam = camera
-        val flashWillFire = lensFacing == CameraSelector.LENS_FACING_BACK && cam?.cameraInfo?.hasFlashUnit() == true &&
-            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 85))
         if (shot.withLive) {
             shutter.alpha = 0.5f
             setBadge(true)
-            val postNs = if (flashWillFire) 1_200_000_000L else 1_500_000_000L
-            val ok = live.begin(postNs, flashWillFire) { frames, off ->
+            val ok = live.begin(postNs = 1_500_000_000L, fromStartOnly = false) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
-                runOnUiThread { endBusy() }
+                runOnUiThread { endBusy(false) }
                 finishShot(shot)
             }
-            if (!ok) { endBusy(); return }
+            if (!ok) { endBusy(false); return }
         }
         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val moment = System.nanoTime()
-                runOnUiThread { flashScreen(); if (!shot.withLive) endBusy() }
-                try {
-                    val buf = image.planes[0].buffer
-                    val bytes = ByteArray(buf.remaining()); buf.get(bytes)
-                    if (shot.withLive) live.markPhotoWithJpeg(moment, bytes)
-                    val rot = image.imageInfo.rotationDegrees
-                    val f = File(cacheDir, "cap_${System.nanoTime()}.jpg")
-                    f.writeBytes(bytes)
-                    try {
-                        val ex = ExifInterface(f.path)
-                        if (ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) <= 1 && rot != 0) {
-                            ex.setAttribute(ExifInterface.TAG_ORIENTATION, when (rot) { 90 -> "6"; 180 -> "3"; 270 -> "8"; else -> "1" })
-                            ex.saveAttributes()
-                        }
-                    } catch (_: Exception) {}
-                    synchronized(shot) { shot.photo = f }
-                } catch (e: Exception) {
-                    synchronized(shot) { shot.failed = true }
-                    if (shot.withLive) live.cancel()
-                    runOnUiThread { toast("Gagal: ${e.message}"); endBusy() }
-                } finally { image.close() }
-                finishShot(shot)
+                val moment = System.nanoTime() - 100_000_000L
+                if (shot.withLive) live.markPhoto(moment, withStrobeBoost = false)
+                runOnUiThread { flashScreen(); if (!shot.withLive) endBusy(false) }
+                saveCapturedProxyToShot(image, shot, false)
             }
             override fun onError(e: ImageCaptureException) {
                 if (shot.withLive) live.cancel()
-                runOnUiThread { toast("Gagal: ${e.message}"); endBusy() }
+                runOnUiThread { toast("Gagal: ${e.message}"); endBusy(false) }
             }
         })
+    }
+
+    private fun saveCapturedProxyToShot(image: ImageProxy, shot: Shot, resetTorchOnError: Boolean) {
+        try {
+            val buf = image.planes[0].buffer
+            val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+            val rot = image.imageInfo.rotationDegrees
+            val f = File(cacheDir, "cap_${System.nanoTime()}.jpg")
+            f.writeBytes(bytes)
+            try {
+                val ex = ExifInterface(f.path)
+                if (ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) <= 1 && rot != 0) {
+                    ex.setAttribute(ExifInterface.TAG_ORIENTATION, when (rot) { 90 -> "6"; 180 -> "3"; 270 -> "8"; else -> "1" })
+                    ex.saveAttributes()
+                }
+            } catch (_: Exception) {}
+            synchronized(shot) { shot.photo = f }
+        } catch (e: Exception) {
+            synchronized(shot) { shot.failed = true }
+            if (shot.withLive) live.cancel()
+            runOnUiThread { toast("Gagal: ${e.message}"); endBusy(resetTorchOnError) }
+        } finally { image.close() }
+        finishShot(shot)
     }
 
     private fun finishShot(shot: Shot) {
