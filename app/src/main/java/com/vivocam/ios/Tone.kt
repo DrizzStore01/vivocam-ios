@@ -52,8 +52,9 @@ object Tone {
                 bmp.setPixels(px, 0, w, 0, y, w, n)
                 y += n
             }
-            FileOutputStream(dst).use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
-            bmp.recycle(); bmp = null
+            val outBmp: Bitmap = bmp
+            FileOutputStream(dst).use { outBmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+            outBmp.recycle(); bmp = null
             copyExif(src, dst)
             return true
         } catch (e: Throwable) {
