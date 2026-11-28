@@ -1,17 +1,26 @@
 package com.vivocam.ios
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.Outline
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Size
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -29,16 +38,24 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preview: PreviewView
     private lateinit var shutter: ImageView
     private lateinit var thumb: ImageView
     private lateinit var focusRing: ImageView
-    private lateinit var btnFlash: TextView
+    private lateinit var evLabel: TextView
+    private lateinit var liveBadge: TextView
+    private lateinit var flashOverlay: View
+    private lateinit var btnFlash: ImageView
+    private lateinit var btnFlip: ImageView
     private lateinit var btnLive: TextView
     private lateinit var btnTone: TextView
     private val zooms by lazy { listOf(findViewById<TextView>(R.id.z1), findViewById<TextView>(R.id.z2), findViewById<TextView>(R.id.z3)) }
+    private val zoomTargets = listOf(1f, 2f, 4f)
 
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -51,26 +68,65 @@ class MainActivity : AppCompatActivity() {
     private val live = LiveBuffer()
     private val analysisExec = Executors.newSingleThreadExecutor()
     private val procExec = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
 
+    private var zoomAnim: ValueAnimator? = null
+    private var badgeAnim: ValueAnimator? = null
+
+    private var evIndex = 0
+    private var evBase = 0
+    private var evActive = false
+    private val hideEv = Runnable { evActive = false; evLabel.visibility = View.GONE; focusRing.animate().alpha(0f).setDuration(250).start() }
+
     private val perms = arrayOf(Manifest.permission.CAMERA)
+
+    private fun dp(v: Float) = v * resources.displayMetrics.density
+
+    private fun roundOutline(radius: Float) = object : ViewOutlineProvider() {
+        override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, radius) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         preview = findViewById(R.id.preview)
-        preview.scaleType = PreviewView.ScaleType.FIT_CENTER
         shutter = findViewById(R.id.shutter)
         thumb = findViewById(R.id.thumb)
         focusRing = findViewById(R.id.focusRing)
+        evLabel = findViewById(R.id.evLabel)
+        liveBadge = findViewById(R.id.liveBadge)
+        flashOverlay = findViewById(R.id.flashOverlay)
         btnFlash = findViewById(R.id.btnFlash)
+        btnFlip = findViewById(R.id.btnFlip)
         btnLive = findViewById(R.id.btnLive)
         btnTone = findViewById(R.id.btnTone)
 
+        // ---- layout: rounded 3:4 viewfinder card ----
+        val margin = dp(8f).toInt()
+        val pw = resources.displayMetrics.widthPixels - margin * 2
+        val ph = pw * 4 / 3
+        val top = dp(74f).toInt()
+        preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        preview.scaleType = PreviewView.ScaleType.FILL_CENTER
+        for (v in listOf(preview, flashOverlay)) {
+            v.layoutParams = FrameLayout.LayoutParams(pw, ph).apply { topMargin = top; leftMargin = margin }
+            v.outlineProvider = roundOutline(dp(26f)); v.clipToOutline = true
+        }
+        (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph - dp(58f).toInt()
+        (liveBadge.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(14f).toInt(); leftMargin = margin + dp(14f).toInt() }
+        (findViewById<View>(R.id.modePhoto).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph + dp(12f).toInt()
+        thumb.outlineProvider = roundOutline(dp(12f)); thumb.clipToOutline = true
+        zooms.forEach { it.background = ContextCompat.getDrawable(this, R.drawable.chip_bg) }
+
         shutter.setOnClickListener { takePhoto() }
-        findViewById<View>(R.id.btnFlip).setOnClickListener {
-            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-            bind()
+        btnFlip.setOnClickListener {
+            btnFlip.animate().rotationBy(180f).setDuration(380).setInterpolator(DecelerateInterpolator()).start()
+            preview.animate().alpha(0.2f).setDuration(130).withEndAction {
+                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                bind()
+                preview.animate().alpha(1f).setDuration(280).start()
+            }.start()
         }
         btnFlash.setOnClickListener { cycleFlash() }
         btnLive.setOnClickListener {
@@ -79,19 +135,32 @@ class MainActivity : AppCompatActivity() {
         btnTone.setOnClickListener {
             toneOn = !toneOn; updateToggles(); toast(if (toneOn) "Tone iPhone aktif" else "Tone asli kamera")
         }
-        zooms.forEachIndexed { i, v -> v.setOnClickListener { setZoom(listOf(1f, 2f, 4f)[i]) } }
+        zooms.forEachIndexed { i, v -> v.setOnClickListener { smoothZoom(zoomTargets[i]) } }
         updateToggles()
 
         val sg = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
+                zoomAnim?.cancel()
                 val z = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
                 setZoom(z * d.scaleFactor)
                 return true
             }
         })
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f; var downY = 0f; var moved = false; var multi = false
         preview.setOnTouchListener { v, e ->
             sg.onTouchEvent(e)
-            if (e.action == MotionEvent.ACTION_UP && e.pointerCount == 1 && !sg.isInProgress) { focusAt(e.x, e.y); v.performClick() }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; moved = false; multi = false; evBase = evIndex }
+                MotionEvent.ACTION_POINTER_DOWN -> multi = true
+                MotionEvent.ACTION_MOVE -> if (!multi && !sg.isInProgress && evActive) {
+                    val dy = e.y - downY
+                    if (moved || abs(dy) > slop * 2) { moved = true; adjustEv(dy) }
+                }
+                MotionEvent.ACTION_UP -> if (!multi && !moved && !sg.isInProgress && abs(e.x - downX) < slop * 3 && abs(e.y - downY) < slop * 3) {
+                    focusAt(e.x, e.y); v.performClick()
+                }
+            }
             true
         }
 
@@ -106,8 +175,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateToggles() {
-        btnLive.setTextColor(if (liveOn) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
-        btnTone.setTextColor(if (toneOn) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+        val on = 0xFFFFD60A.toInt(); val off = 0xFFFFFFFF.toInt()
+        btnLive.setTextColor(if (liveOn) on else off)
+        btnLive.compoundDrawablesRelative[0]?.mutate()?.setTint(if (liveOn) on else off)
+        btnTone.setTextColor(if (toneOn) on else off)
     }
 
     private fun start() {
@@ -119,6 +190,8 @@ class MainActivity : AppCompatActivity() {
         val p = provider ?: return
         p.unbindAll()
         live.reset()
+        evIndex = 0
+        zoomAnim?.cancel()
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val pv = Preview.Builder()
@@ -160,10 +233,17 @@ class MainActivity : AppCompatActivity() {
             else -> ImageCapture.FLASH_MODE_OFF
         }
         imageCapture?.flashMode = flashMode
-        btnFlash.text = when (flashMode) { ImageCapture.FLASH_MODE_AUTO -> "⚡A"; ImageCapture.FLASH_MODE_ON -> "⚡"; else -> "⚡̸" }
-        btnFlash.setTextColor(if (flashMode == ImageCapture.FLASH_MODE_OFF) 0xFFFFFFFF.toInt() else 0xFFFFD60A.toInt())
+        btnFlash.setImageResource(when (flashMode) {
+            ImageCapture.FLASH_MODE_AUTO -> R.drawable.ic_flash_auto
+            ImageCapture.FLASH_MODE_ON -> R.drawable.ic_flash_on
+            else -> R.drawable.ic_flash_off
+        })
+        btnFlash.setColorFilter(if (flashMode == ImageCapture.FLASH_MODE_OFF) 0xFFFFFFFF.toInt() else 0xFFFFD60A.toInt())
+        btnFlash.animate().scaleX(1.2f).scaleY(1.2f).setDuration(90).withEndAction { btnFlash.animate().scaleX(1f).scaleY(1f).setDuration(140).start() }.start()
+        btnFlash.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
+    // ---------- zoom ----------
     private fun setZoom(ratio: Float) {
         val c = camera ?: return
         val st = c.cameraInfo.zoomState.value ?: return
@@ -172,29 +252,101 @@ class MainActivity : AppCompatActivity() {
         updateZoomUi(r)
     }
 
-    private fun updateZoomUi(r: Float) {
-        val labels = listOf(1f, 2f, 4f)
-        val active = labels.indices.minByOrNull { Math.abs(labels[it] - r) } ?: 0
-        zooms.forEachIndexed { i, v ->
-            val on = i == active
-            v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else labels[i].toInt().toString()
-            v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+    /** Smooth (log-space, decelerating) zoom like the iPhone camera. */
+    private fun smoothZoom(target: Float) {
+        val c = camera ?: return
+        val st = c.cameraInfo.zoomState.value ?: return
+        val to = target.coerceIn(st.minZoomRatio, st.maxZoomRatio)
+        val from = st.zoomRatio
+        zoomAnim?.cancel()
+        if (abs(to - from) < 0.01f) return
+        zoomAnim = ValueAnimator.ofFloat(ln(from), ln(to)).apply {
+            duration = 420
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                val z = exp(it.animatedValue as Float)
+                c.cameraControl.setZoomRatio(z)
+                updateZoomUi(z)
+            }
+            start()
         }
     }
 
+    private fun updateZoomUi(r: Float) {
+        val active = zoomTargets.indices.minByOrNull { abs(zoomTargets[it] - r) } ?: 0
+        zooms.forEachIndexed { i, v ->
+            val on = i == active
+            v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else zoomTargets[i].toInt().toString()
+            v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+            val s = if (on) 1.12f else 0.9f
+            if (abs(v.scaleX - s) > 0.01f) v.animate().scaleX(s).scaleY(s).setDuration(160).start()
+        }
+    }
+
+    // ---------- focus + exposure ----------
     private fun focusAt(x: Float, y: Float) {
         val c = camera ?: return
         val pt = preview.meteringPointFactory.createPoint(x, y)
         c.cameraControl.startFocusAndMetering(
             FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
                 .setAutoCancelDuration(4, TimeUnit.SECONDS).build())
+        focusRing.animate().cancel()
         focusRing.x = preview.x + x - focusRing.width / 2
         focusRing.y = preview.y + y - focusRing.height / 2
         focusRing.visibility = View.VISIBLE
-        focusRing.alpha = 1f; focusRing.scaleX = 1.4f; focusRing.scaleY = 1.4f
-        focusRing.animate().scaleX(1f).scaleY(1f).setDuration(200).withEndAction {
-            focusRing.animate().alpha(0f).setStartDelay(800).setDuration(300).start()
+        focusRing.alpha = 1f; focusRing.scaleX = 1.35f; focusRing.scaleY = 1.35f
+        focusRing.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+        evLabel.x = focusRing.x + focusRing.width + dp(8f)
+        evLabel.y = focusRing.y + focusRing.height / 2 - dp(10f)
+        showEv()
+        evActive = true
+        ui.removeCallbacks(hideEv); ui.postDelayed(hideEv, 3500)
+    }
+
+    private fun showEv() {
+        val st = camera?.cameraInfo?.exposureState ?: return
+        if (!st.isExposureCompensationSupported) return
+        evLabel.text = String.format(Locale.US, "☀ %+.1f", evIndex * st.exposureCompensationStep.toFloat())
+        evLabel.visibility = View.VISIBLE
+    }
+
+    private fun adjustEv(dy: Float) {
+        val c = camera ?: return
+        val st = c.cameraInfo.exposureState
+        if (!st.isExposureCompensationSupported) return
+        val range = st.exposureCompensationRange
+        val idx = (evBase + (-dy / dp(20f)).toInt()).coerceIn(range.lower, range.upper)
+        if (idx != evIndex) {
+            evIndex = idx
+            c.cameraControl.setExposureCompensationIndex(idx)
+            showEv()
+            ui.removeCallbacks(hideEv); ui.postDelayed(hideEv, 3500)
+        }
+    }
+
+    // ---------- live badge / shutter feedback ----------
+    private fun setBadge(on: Boolean) {
+        badgeAnim?.cancel()
+        if (on) {
+            liveBadge.visibility = View.VISIBLE
+            badgeAnim = ValueAnimator.ofFloat(1f, 0.35f).apply {
+                duration = 450; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
+                addUpdateListener { liveBadge.alpha = it.animatedValue as Float }
+                start()
+            }
+        } else liveBadge.visibility = View.GONE
+    }
+
+    private fun pressAnim() {
+        shutter.animate().scaleX(0.86f).scaleY(0.86f).setDuration(70).withEndAction {
+            shutter.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(3f)).start()
         }.start()
+    }
+
+    private fun flashScreen() {
+        flashOverlay.animate().cancel()
+        flashOverlay.alpha = 0.75f
+        flashOverlay.animate().alpha(0f).setDuration(240).start()
     }
 
     // ---------- capture pipeline ----------
@@ -207,25 +359,55 @@ class MainActivity : AppCompatActivity() {
         val ready get() = (photo != null || failed) && (!withLive || frames != null)
     }
 
+    private fun endBusy(torch: Boolean) {
+        busy = false
+        shutter.alpha = 1f
+        setBadge(false)
+        if (torch) {
+            camera?.cameraControl?.enableTorch(false)
+            imageCapture?.flashMode = flashMode
+        }
+    }
+
     private fun takePhoto() {
         val ic = imageCapture ?: return
+        val cam = camera ?: return
         if (busy) return
-        val shot = Shot(liveOn)
+        busy = true
+        pressAnim()
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        // With Live Photo + flash, use the torch for the whole clip so the video is lit (not dark before the flash).
+        val dark = live.avgLuma < 60
+        val torch = liveOn && lensFacing == CameraSelector.LENS_FACING_BACK && cam.cameraInfo.hasFlashUnit() &&
+            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && dark))
+        if (torch) {
+            ic.flashMode = ImageCapture.FLASH_MODE_OFF
+            cam.cameraControl.enableTorch(true)
+            shutter.alpha = 0.5f
+            setBadge(true)
+            ui.postDelayed({ capture(ic, true) }, 450)
+        } else capture(ic, false)
+    }
+
+    private fun capture(ic: ImageCapture, torch: Boolean) {
+        val shot = Shot(liveOn)
         if (shot.withLive) {
-            busy = true; shutter.alpha = 0.5f
-            val ok = live.begin { frames, off ->
+            shutter.alpha = 0.5f
+            setBadge(true)
+            val minTs = if (torch) System.nanoTime() - 120_000_000L else 0L
+            val post = if (torch) 2_000_000_000L else 1_500_000_000L
+            val ok = live.begin(post, minTs) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
-                runOnUiThread { busy = false; shutter.alpha = 1f }
+                runOnUiThread { endBusy(torch) }
                 finishShot(shot)
             }
-            if (!ok) { busy = false; shutter.alpha = 1f; return }
+            if (!ok) { endBusy(torch); return }
         }
         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val moment = System.nanoTime() - 150_000_000L
                 if (shot.withLive) live.markPhoto(moment)
-                runOnUiThread { preview.animate().alpha(0.3f).setDuration(50).withEndAction { preview.animate().alpha(1f).setDuration(120).start() }.start() }
+                runOnUiThread { flashScreen(); if (!shot.withLive) endBusy(torch) }
                 try {
                     val buf = image.planes[0].buffer
                     val bytes = ByteArray(buf.remaining()); buf.get(bytes)
@@ -243,13 +425,13 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     synchronized(shot) { shot.failed = true }
                     if (shot.withLive) live.cancel()
-                    runOnUiThread { toast("Gagal: ${e.message}"); busy = false; shutter.alpha = 1f }
+                    runOnUiThread { toast("Gagal: ${e.message}"); endBusy(torch) }
                 } finally { image.close() }
                 finishShot(shot)
             }
             override fun onError(e: ImageCaptureException) {
                 if (shot.withLive) live.cancel()
-                runOnUiThread { toast("Gagal: ${e.message}"); busy = false; shutter.alpha = 1f }
+                runOnUiThread { toast("Gagal: ${e.message}"); endBusy(torch) }
             }
         })
     }
@@ -278,7 +460,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 shot.frames = null
                 val uri = save(jpeg, isLive)
-                runOnUiThread { if (uri != null) showThumb(uri) else toast("Gagal menyimpan") ; if (shot.withLive && !isLive) toast("Live gagal, tersimpan sebagai foto biasa") }
+                runOnUiThread {
+                    if (uri != null) showThumb(uri) else toast("Gagal menyimpan")
+                    if (shot.withLive && !isLive) toast("Live gagal, tersimpan sebagai foto biasa")
+                }
             } catch (e: Throwable) {
                 runOnUiThread { toast("Gagal proses: ${e.message}") }
             } finally { temps.forEach { it.delete() } }
@@ -303,8 +488,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showThumb(uri: Uri) {
         try {
-            if (Build.VERSION.SDK_INT >= 29) thumb.setImageBitmap(contentResolver.loadThumbnail(uri, Size(160, 160), null))
+            if (Build.VERSION.SDK_INT >= 29) thumb.setImageBitmap(contentResolver.loadThumbnail(uri, Size(200, 200), null))
             else thumb.setImageURI(uri)
+            thumb.scaleX = 0.7f; thumb.scaleY = 0.7f
+            thumb.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(OvershootInterpolator(2f)).start()
         } catch (_: Exception) {}
     }
 

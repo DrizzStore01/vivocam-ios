@@ -5,16 +5,27 @@ import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import kotlin.math.pow
 
-/** iPhone "Standard"-like look: bright mids, soft S-curve, lifted shadows, vibrant but natural color, slight warmth. */
+/**
+ * iPhone-like look:
+ *  - local tone mapping (Smart-HDR-ish): lifts shadows, recovers highlights, adds clarity
+ *  - skin-aware color: skin keeps natural saturation, gets a soft warm glow, less clarity (smoother)
+ *  - gentle S-curve, bright mids, slight warmth elsewhere
+ */
 object Tone {
-    private const val SAT = 1.12f
-    private const val CONTRAST = 0.38f
-    private const val MID_GAMMA = 0.92f
-    private const val SHADOW_LIFT = 0.018f
-    private const val WARM_R = 1.025f
-    private const val WARM_B = 0.972f
+    private const val SAT = 1.14f
+    private const val SAT_SKIN = 0.98f
+    private const val SHADOW_K = 0.30f
+    private const val HI_K = 0.10f
+    private const val CLARITY = 0.20f
+    private const val CONTRAST = 0.32f
+    private const val MID_GAMMA = 0.93f
+    private const val SHADOW_LIFT = 0.012f
+    private const val WARM_R = 1.02f
+    private const val WARM_B = 0.975f
 
     private fun curve(x0: Float): Float {
         val x = x0.coerceIn(0f, 1f)
@@ -26,35 +37,105 @@ object Tone {
 
     private fun lut(mul: Float) = IntArray(256) { (curve(it / 255f * mul) * 255f + 0.5f).toInt().coerceIn(0, 255) }
 
+    private fun boxBlur(g: FloatArray, w: Int, h: Int): FloatArray {
+        val o = FloatArray(g.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            var s = 0f
+            for (dy in -1..1) for (dx in -1..1) {
+                val yy = (y + dy).coerceIn(0, h - 1); val xx = (x + dx).coerceIn(0, w - 1)
+                s += g[yy * w + xx]
+            }
+            o[y * w + x] = s / 9f
+        }
+        return o
+    }
+
     fun apply(src: File, dst: File): Boolean {
         var bmp: Bitmap? = null
         try {
-            val opts = BitmapFactory.Options().apply { inMutable = true; inPreferredConfig = Bitmap.Config.ARGB_8888 }
-            bmp = BitmapFactory.decodeFile(src.path, opts) ?: return false
-            val w = bmp.width; val h = bmp.height
-            val lr = lut(WARM_R); val lg = lut(1f); val lb = lut(WARM_B)
-            val satQ = (SAT * 256).toInt()
-            val rows = 256
-            val px = IntArray(w * rows)
-            var y = 0
-            while (y < h) {
-                val n = minOf(rows, h - y)
-                bmp.getPixels(px, 0, w, 0, y, w, n)
-                for (i in 0 until w * n) {
-                    val p = px[i]
-                    var r = (p shr 16) and 255; var g = (p shr 8) and 255; var b = p and 255
-                    val l = (77 * r + 150 * g + 29 * b) shr 8
-                    r = (l + (((r - l) * satQ) shr 8)).coerceIn(0, 255)
-                    g = (l + (((g - l) * satQ) shr 8)).coerceIn(0, 255)
-                    b = (l + (((b - l) * satQ) shr 8)).coerceIn(0, 255)
-                    px[i] = (0xFF shl 24) or (lr[r] shl 16) or (lg[g] shl 8) or lb[b]
-                }
-                bmp.setPixels(px, 0, w, 0, y, w, n)
-                y += n
+            // low-res luminance map for local tone mapping
+            val small = BitmapFactory.decodeFile(src.path, BitmapFactory.Options().apply { inSampleSize = 32 }) ?: return false
+            val gw = small.width; val gh = small.height
+            val sp = IntArray(gw * gh)
+            small.getPixels(sp, 0, gw, 0, 0, gw, gh); small.recycle()
+            var grid = FloatArray(gw * gh) {
+                val p = sp[it]
+                0.299f * ((p shr 16) and 255) + 0.587f * ((p shr 8) and 255) + 0.114f * (p and 255)
             }
-            val outBmp: Bitmap = bmp
-            FileOutputStream(dst).use { outBmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
-            outBmp.recycle(); bmp = null
+            grid = boxBlur(boxBlur(grid, gw, gh), gw, gh)
+
+            val opts = BitmapFactory.Options().apply { inMutable = true; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val full = BitmapFactory.decodeFile(src.path, opts) ?: return false
+            bmp = full
+            val w = full.width; val h = full.height
+
+            val xi = IntArray(w); val xf = FloatArray(w)
+            for (x in 0 until w) {
+                val g = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+                val i = minOf(g.toInt(), maxOf(gw - 2, 0))
+                xi[x] = i; xf[x] = g - i
+            }
+            val lr = lut(WARM_R); val lg = lut(1f); val lb = lut(WARM_B)
+            val finalGrid = grid
+
+            val pool = Executors.newFixedThreadPool(3)
+            try {
+                val rowsPer = 64
+                val tasks = (0 until h step rowsPer).map { y0 ->
+                    Callable {
+                        val n = minOf(rowsPer, h - y0)
+                        val px = IntArray(w * n)
+                        full.getPixels(px, 0, w, 0, y0, w, n)
+                        val rowB = FloatArray(gw + 1)
+                        for (ry in 0 until n) {
+                            val y = y0 + ry
+                            val gy = ((y + 0.5f) * gh / h - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+                            val j = minOf(gy.toInt(), maxOf(gh - 2, 0)); val fy = gy - j
+                            val j1 = minOf(j + 1, gh - 1)
+                            for (k in 0 until gw) rowB[k] = finalGrid[j * gw + k] * (1 - fy) + finalGrid[j1 * gw + k] * fy
+                            rowB[gw] = rowB[gw - 1]
+                            val base = ry * w
+                            for (x in 0 until w) {
+                                val p = px[base + x]
+                                var r = ((p shr 16) and 255).toFloat()
+                                var g = ((p shr 8) and 255).toFloat()
+                                var b = (p and 255).toFloat()
+                                val i = xi[x]
+                                val bl = rowB[i] + (rowB[i + 1] - rowB[i]) * xf[x]
+                                val l = 0.299f * r + 0.587f * g + 0.114f * b
+                                // skin weight (YCbCr)
+                                val cb = 128f - 0.1687f * r - 0.3313f * g + 0.5f * b
+                                val cr = 128f + 0.5f * r - 0.4187f * g - 0.0813f * b
+                                var sk = minOf(minOf((cb - 72f) / 8f, (130f - cb) / 8f), minOf((cr - 130f) / 8f, (176f - cr) / 8f))
+                                sk = if (l < 40f) 0f else sk.coerceIn(0f, 1f)
+                                // local tone: lift shadows, recover highlights, clarity (softer on skin)
+                                var gain = 1f + SHADOW_K * (1f - bl / 140f).coerceIn(0f, 1f)
+                                if (bl > 170f) gain -= HI_K * (bl - 170f) / 85f
+                                val clar = CLARITY * (1f - 0.65f * sk) * (l - bl)
+                                r = r * gain + clar; g = g * gain + clar; b = b * gain + clar
+                                // saturation (skin protected)
+                                val l2 = 0.299f * r + 0.587f * g + 0.114f * b
+                                val s = SAT + (SAT_SKIN - SAT) * sk
+                                r = l2 + (r - l2) * s; g = l2 + (g - l2) * s; b = l2 + (b - l2) * s
+                                if (sk > 0f) {
+                                    val br = 1f + 0.03f * sk
+                                    r *= (1f + 0.012f * sk) * br; g *= br; b *= (1f - 0.022f * sk) * br
+                                }
+                                val ri = r.toInt().coerceIn(0, 255)
+                                val gi = g.toInt().coerceIn(0, 255)
+                                val bi = b.toInt().coerceIn(0, 255)
+                                px[base + x] = (0xFF shl 24) or (lr[ri] shl 16) or (lg[gi] shl 8) or lb[bi]
+                            }
+                        }
+                        full.setPixels(px, 0, w, 0, y0, w, n)
+                        true
+                    }
+                }
+                pool.invokeAll(tasks).forEach { it.get() }
+            } finally { pool.shutdown() }
+
+            FileOutputStream(dst).use { full.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+            full.recycle(); bmp = null
             copyExif(src, dst)
             return true
         } catch (e: Throwable) {
