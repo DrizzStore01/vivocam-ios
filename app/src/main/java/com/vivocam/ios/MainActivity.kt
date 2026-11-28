@@ -209,7 +209,7 @@ class MainActivity : AppCompatActivity() {
             if (liveOn) {
                 val an = ImageAnalysis.Builder()
                     .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
-                        .setResolutionStrategy(ResolutionStrategy(Size(960, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
+                        .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .build()
@@ -359,55 +359,39 @@ class MainActivity : AppCompatActivity() {
         val ready get() = (photo != null || failed) && (!withLive || frames != null)
     }
 
-    private fun endBusy(torch: Boolean) {
+    private fun endBusy() {
         busy = false
         shutter.alpha = 1f
         setBadge(false)
-        if (torch) {
-            camera?.cameraControl?.enableTorch(false)
-            imageCapture?.flashMode = flashMode
-        }
     }
 
     private fun takePhoto() {
         val ic = imageCapture ?: return
-        val cam = camera ?: return
         if (busy) return
         busy = true
         pressAnim()
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        // With Live Photo + flash, use the torch for the whole clip so the video is lit (not dark before the flash).
-        val dark = live.avgLuma < 60
-        val torch = liveOn && lensFacing == CameraSelector.LENS_FACING_BACK && cam.cameraInfo.hasFlashUnit() &&
-            (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && dark))
-        if (torch) {
-            ic.flashMode = ImageCapture.FLASH_MODE_OFF
-            cam.cameraControl.enableTorch(true)
-            shutter.alpha = 0.5f
-            setBadge(true)
-            ui.postDelayed({ capture(ic, true) }, 450)
-        } else capture(ic, false)
+        ic.flashMode = flashMode
+        capture(ic)
     }
 
-    private fun capture(ic: ImageCapture, torch: Boolean) {
+    private fun capture(ic: ImageCapture) {
         val shot = Shot(liveOn)
         if (shot.withLive) {
             shutter.alpha = 0.5f
             setBadge(true)
-            val minTs = if (torch) System.nanoTime() - 120_000_000L else 0L
-            val post = if (torch) 2_000_000_000L else 1_500_000_000L
-            val ok = live.begin(post, minTs) { frames, off ->
+            val ok = live.begin(1_500_000_000L, 0L) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
-                runOnUiThread { endBusy(torch) }
+                runOnUiThread { endBusy() }
                 finishShot(shot)
             }
-            if (!ok) { endBusy(torch); return }
+            if (!ok) { endBusy(); return }
         }
         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val moment = System.nanoTime() - 150_000_000L
+                val moment = System.nanoTime() - 120_000_000L
                 if (shot.withLive) live.markPhoto(moment)
-                runOnUiThread { flashScreen(); if (!shot.withLive) endBusy(torch) }
+                runOnUiThread { flashScreen(); if (!shot.withLive) endBusy() }
                 try {
                     val buf = image.planes[0].buffer
                     val bytes = ByteArray(buf.remaining()); buf.get(bytes)
@@ -425,13 +409,13 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     synchronized(shot) { shot.failed = true }
                     if (shot.withLive) live.cancel()
-                    runOnUiThread { toast("Gagal: ${e.message}"); endBusy(torch) }
+                    runOnUiThread { toast("Gagal: ${e.message}"); endBusy() }
                 } finally { image.close() }
                 finishShot(shot)
             }
             override fun onError(e: ImageCaptureException) {
                 if (shot.withLive) live.cancel()
-                runOnUiThread { toast("Gagal: ${e.message}"); endBusy(torch) }
+                runOnUiThread { toast("Gagal: ${e.message}"); endBusy() }
             }
         })
     }
@@ -439,12 +423,13 @@ class MainActivity : AppCompatActivity() {
     private fun finishShot(shot: Shot) {
         synchronized(shot) { if (!shot.ready) return }
         val photo = shot.photo ?: return
+        val useTone = toneOn
         procExec.execute {
             val temps = ArrayList<File>()
             try {
                 temps.add(photo)
                 var jpegFile = photo
-                if (toneOn) {
+                if (useTone) {
                     val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
                     if (Tone.apply(photo, toned)) jpegFile = toned
                 }
@@ -453,7 +438,7 @@ class MainActivity : AppCompatActivity() {
                 val frames = shot.frames
                 if (shot.withLive && frames != null && frames.size >= 6) {
                     val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
-                    if (LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4)) {
+                    if (LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, useTone)) {
                         jpeg = MotionPhoto.build(jpeg, mp4.readBytes(), shot.offUs)
                         isLive = true
                     }

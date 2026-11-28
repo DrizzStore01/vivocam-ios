@@ -8,16 +8,19 @@ import android.media.MediaMuxer
 import java.io.File
 
 object LiveEncoder {
-    fun encode(frames: List<Frame>, w: Int, h: Int, rotation: Int, out: File): Boolean {
+    fun encode(frames: List<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true): Boolean {
         if (frames.size < 6) return false
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var started = false
         try {
+            if (applyTone) {
+                frames.forEach { Tone.applyYuvI420(it.data, w, h, it.luma) }
+            }
             val fmt = MediaFormat.createVideoFormat("video/avc", w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 16)
+                setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             codec = MediaCodec.createEncoderByType("video/avc")
@@ -27,17 +30,21 @@ object LiveEncoder {
             muxer.setOrientationHint(rotation)
 
             val t0 = frames[0].ts
+            var lastPtsUs = -1L
             val info = MediaCodec.BufferInfo()
             var idx = 0; var inDone = false; var outDone = false; var track = -1
             var guard = 0
-            while (!outDone && guard++ < 20000) {
+            while (!outDone && guard++ < 25000) {
                 if (!inDone) {
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {
                         if (idx < frames.size) {
                             val f = frames[idx]
                             fill(codec.getInputImage(i)!!, f.data, w, h)
-                            codec.queueInputBuffer(i, 0, w * h * 3 / 2, (f.ts - t0) / 1000, 0)
+                            var ptsUs = (f.ts - t0) / 1000
+                            if (ptsUs <= lastPtsUs) ptsUs = lastPtsUs + 1000L
+                            lastPtsUs = ptsUs
+                            codec.queueInputBuffer(i, 0, w * h * 3 / 2, ptsUs, 0)
                             idx++
                         } else {
                             codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)

@@ -157,4 +157,46 @@ object Tone {
             b.saveAttributes()
         } catch (_: Exception) {}
     }
+
+    /**
+     * Fast in-place iPhone tone + skin-aware grading + low-light shadow lift for I420 video frames.
+     */
+    fun applyYuvI420(data: ByteArray, w: Int, h: Int, avgLuma: Int) {
+        val ySize = w * h
+        val uvSize = (w / 2) * (h / 2)
+        val uOff = ySize
+        val vOff = ySize + uvSize
+
+        // Adaptive gamma if the frame is dark (e.g. pre/post flash in low light) so video remains visible & clear
+        val darkBoost = if (avgLuma < 75) (0.72f + 0.21f * (avgLuma / 75f)).coerceIn(0.72f, 0.93f) else MID_GAMMA
+        val yLut = IntArray(256) { i ->
+            val x = (i / 255f).coerceIn(0f, 1f)
+            val a = x.pow(darkBoost)
+            val s = a * a * (3 - 2 * a)
+            val b = a + CONTRAST * (s - a)
+            val lifted = (SHADOW_LIFT + b * (1f - SHADOW_LIFT)).coerceIn(0f, 1f)
+            (lifted * 255f + 0.5f).toInt().coerceIn(0, 255)
+        }
+
+        for (i in 0 until ySize) {
+            val yVal = data[i].toInt() and 0xFF
+            data[i] = yLut[yVal].toByte()
+        }
+
+        // Skin-aware chroma grading + iPhone warm tint on U (Cb) and V (Cr) planes
+        for (i in 0 until uvSize) {
+            val cb = data[uOff + i].toInt() and 0xFF
+            val cr = data[vOff + i].toInt() and 0xFF
+            val du = cb - 128f
+            val dv = cr - 128f
+            val isSkin = cb in 75..128 && cr in 132..176
+            val sat = if (isSkin) 1.02f else 1.15f
+            val warmU = if (isSkin) -3.0f else -2.2f
+            val warmV = if (isSkin) 2.8f else 2.2f
+            val nu = (128f + du * sat + warmU).toInt().coerceIn(0, 255)
+            val nv = (128f + dv * sat + warmV).toInt().coerceIn(0, 255)
+            data[uOff + i] = nu.toByte()
+            data[vOff + i] = nv.toByte()
+        }
+    }
 }

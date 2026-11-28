@@ -2,9 +2,9 @@ package com.vivocam.ios
 
 import androidx.camera.core.ImageProxy
 
-class Frame(val ts: Long, val data: ByteArray)
+class Frame(val ts: Long, val data: ByteArray, val luma: Int)
 
-/** Ring buffer of the last ~1.5s of preview frames (I420) + collects frames after the shot. */
+/** Ring buffer of the last ~1.5s of preview frames (I420) + collects frames after the shot at up to 30fps. */
 class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
     var width = 0; private set
     var height = 0; private set
@@ -25,14 +25,17 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     @Synchronized fun onFrame(img: ImageProxy) {
         val now = System.nanoTime()
-        if (now - lastTs < 60_000_000L) { checkDone(now); return }
+        // Allow up to ~30-35 fps (26ms minimum interval instead of 60ms/16fps)
+        if (now - lastTs < 26_000_000L) { checkDone(now); return }
         lastTs = now
         width = img.width; height = img.height; rotation = img.imageInfo.rotationDegrees
-        val f = Frame(now, toI420(img))
+        val data = toI420(img)
         var sum = 0L; var n = 0; var i = 0
         val ylen = width * height
-        while (i < ylen) { sum += (f.data[i].toInt() and 0xFF); n++; i += 37 }
-        if (n > 0) avgLuma = (sum / n).toInt()
+        while (i < ylen) { sum += (data[i].toInt() and 0xFF); n++; i += 43 }
+        val luma = if (n > 0) (sum / n).toInt() else 128
+        avgLuma = luma
+        val f = Frame(now, data, luma)
         val s = session
         if (s != null) s.frames.add(f)
         else {
@@ -42,7 +45,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         checkDone(now)
     }
 
-    /** minTs: frames older than this are dropped from the clip (used to skip dark pre-flash frames). */
+    /** minTs: frames older than this are dropped from the clip. */
     @Synchronized fun begin(postNs: Long, minTs: Long, onDone: (List<Frame>, Long) -> Unit): Boolean {
         if (session != null) return false
         session = Session(ArrayList(ring), System.nanoTime(), postNs, minTs, onDone)
@@ -50,7 +53,14 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         return true
     }
 
-    @Synchronized fun markPhoto(ts: Long) { session?.photoTs = ts }
+    @Synchronized fun markPhoto(ts: Long) {
+        val s = session ?: return
+        // Anchor to the brightest frame near the shutter/flash burst if a flash burst happened
+        val window = s.frames.filter { kotlin.math.abs(it.ts - ts) <= 650_000_000L }
+        val peak = window.maxByOrNull { it.luma }
+        val baseLuma = s.frames.firstOrNull()?.luma ?: avgLuma
+        s.photoTs = if (peak != null && peak.luma > baseLuma + 22) peak.ts else ts
+    }
 
     @Synchronized fun cancel() { session = null }
 
@@ -78,6 +88,11 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     private fun readPlane(p: ImageProxy.PlaneProxy, out: ByteArray, off: Int, pw: Int, ph: Int) {
         val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride
+        if (ps == 1 && rs == pw) {
+            buf.position(0)
+            buf.get(out, off, pw * ph)
+            return
+        }
         for (r in 0 until ph) {
             if (ps == 1) { buf.position(r * rs); buf.get(out, off + r * pw, pw) }
             else for (c in 0 until pw) out[off + r * pw + c] = buf.get(r * rs + c * ps)
