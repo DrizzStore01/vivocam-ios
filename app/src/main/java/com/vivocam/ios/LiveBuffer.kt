@@ -66,17 +66,17 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         return true
     }
 
-    @Synchronized fun markPhoto(ts: Long, withStrobeBoost: Boolean = false) {
+    @Synchronized fun markPhoto(ts: Long, strobePeakTs: Long = 0L) {
         val s = session ?: return
         s.photoTs = ts
-        if (withStrobeBoost) s.strobeBoostTs = ts
+        if (strobePeakTs != 0L) s.strobeBoostTs = strobePeakTs
     }
 
     @Synchronized fun cancel() { session = null }
 
     private fun checkDone(now: Long) {
         val s = session ?: return
-        val timeout = now - s.startedAt > 9_000_000_000L
+        val timeout = now - s.startedAt > 11_000_000_000L
         if (s.photoTs == 0L && !timeout) return
         val pts = if (s.photoTs != 0L) s.photoTs else now
         if (now - pts < s.postNs && !timeout) return
@@ -92,7 +92,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
             val peakTs = s.strobeBoostTs
             for (f in clip) {
                 val dtMs = (f.ts - peakTs) / 1_000_000L
-                if (dtMs in -30..130) {
+                if (dtMs in -20..160) {
                     // Main flash pop boost on the actual camera frame (never rotates or freezes)
                     for (i in 0 until yLen) {
                         val yv = f.data[i].toInt() and 0xFF
@@ -102,7 +102,8 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
             }
         }
 
-        val offUs = if (clip.isEmpty()) 0L else ((pts - clip.first().ts) / 1000).coerceAtLeast(0)
+        val anchorTs = if (s.strobeBoostTs != 0L) s.strobeBoostTs else pts
+        val offUs = if (clip.isEmpty()) 0L else ((anchorTs - clip.first().ts) / 1000).coerceAtLeast(0)
         s.onDone(clip, offUs)
     }
 

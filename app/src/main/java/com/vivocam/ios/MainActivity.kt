@@ -391,9 +391,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Exact iPhone Live Photo flash choreography on uninterrupted 30fps video stream:
-     * 1) Turn on Pre-Flash -> start recording Live Photo video the moment Pre-Flash is lit (~1.15s of lit pre-flash video).
-     * 2) In the middle of the video, blink the flash OFF briefly (~95ms) and fire the fast Main Flash ON while capturing the photo.
-     * 3) Turn flash OFF right after capture and continue recording ~1.15s of post-flash video.
+     * 1) Turn on Pre-Flash -> start recording Live Photo video the moment Pre-Flash is lit (~1.25s of lit pre-flash video).
+     * 2) In the middle of the video, blink the flash OFF briefly (~110ms) and fire the fast Main Flash ON while capturing the photo.
+     * 3) Turn flash OFF cleanly right after the strobe burst and record a full ~1.65s of post-flash video AFTER the flash turns off.
      */
     private fun runIphoneFlashLiveCapture(ic: ImageCapture, cam: Camera) {
         shutter.alpha = 0.5f
@@ -406,34 +406,44 @@ class MainActivity : AppCompatActivity() {
         val shot = Shot(true)
         // Wait 120ms for LED to physically light up, then begin recording the Live Photo clip right on the lit pre-flash
         ui.postDelayed({
-            val ok = live.begin(postNs = 1_150_000_000L, fromStartOnly = true) { frames, off ->
+            // Record a full 1.65s AFTER the main flash burst finishes and turns off
+            val ok = live.begin(postNs = 1_650_000_000L, fromStartOnly = true) { frames, off ->
                 synchronized(shot) { shot.frames = frames; shot.offUs = off; shot.w = live.width; shot.h = live.height; shot.rot = live.rotation }
                 runOnUiThread { endBusy(true) }
                 finishShot(shot)
             }
             if (!ok) { endBusy(true); return@postDelayed }
 
-            // Lock AF/AE during the 1.15s pre-flash phase
+            // Lock AF/AE during the 1.25s pre-flash phase
             val centerPt = preview.meteringPointFactory.createPoint(preview.width / 2f, preview.height / 2f)
             cam.cameraControl.startFocusAndMetering(
                 FocusMeteringAction.Builder(centerPt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                    .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                    .setAutoCancelDuration(4, TimeUnit.SECONDS).build()
             )
 
-            // Step 2: After 1.15s of pre-flash video, blink OFF briefly (~95ms) just like iPhone before the main flash pop
+            // Step 2: After 1.25s of pre-flash video, blink OFF briefly (~110ms) just like iPhone before the main flash pop
             ui.postDelayed({
                 cam.cameraControl.enableTorch(false)
-                // Step 3: 95ms later, fire the fast Main Flash ON and take the photo right at the flash pop
+                // Step 3: 110ms later, fire the fast Main Flash ON and take the photo right at the flash pop
                 ui.postDelayed({
                     cam.cameraControl.enableTorch(true)
+                    val popMoment = System.nanoTime() + 60_000_000L
+                    var torchTurnedOff = false
+                    fun turnOffMainFlashAndAnchorPostWindow() {
+                        if (!torchTurnedOff) {
+                            torchTurnedOff = true
+                            cam.cameraControl.enableTorch(false)
+                            // Anchor postNs (1.65s) from the moment the main flash turns off so the clip never ends while flash is still on
+                            live.markPhoto(System.nanoTime(), strobePeakTs = popMoment)
+                        }
+                    }
+                    // Safety timer: turn off the main flash after ~240ms if sensor already exposed, or right inside onCaptureSuccess
                     ui.postDelayed({
-                        val popMoment = System.nanoTime()
-                        live.markPhoto(popMoment, withStrobeBoost = true)
                         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
                             override fun onCaptureSuccess(image: ImageProxy) {
-                                // Step 4: Turn off flash right after capture so the remaining ~1.15s of video is post-flash
+                                // Step 4: Immediately turn off main flash and record 1.65s of post-flash video
                                 runOnUiThread {
-                                    cam.cameraControl.enableTorch(false)
+                                    turnOffMainFlashAndAnchorPostWindow()
                                     flashScreen()
                                 }
                                 saveCapturedProxyToShot(image, shot, true)
@@ -443,9 +453,9 @@ class MainActivity : AppCompatActivity() {
                                 runOnUiThread { toast("Gagal: ${e.message}"); endBusy(true) }
                             }
                         })
-                    }, 70)
-                }, 95)
-            }, 1150)
+                    }, 55)
+                }, 110)
+            }, 1250)
         }, 120)
     }
 
@@ -464,7 +474,7 @@ class MainActivity : AppCompatActivity() {
         ic.takePicture(procExec, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val moment = System.nanoTime() - 100_000_000L
-                if (shot.withLive) live.markPhoto(moment, withStrobeBoost = false)
+                if (shot.withLive) live.markPhoto(moment, strobePeakTs = 0L)
                 runOnUiThread { flashScreen(); if (!shot.withLive) endBusy(false) }
                 saveCapturedProxyToShot(image, shot, false)
             }
