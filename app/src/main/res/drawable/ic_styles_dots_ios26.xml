@@ -1,0 +1,33 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="28dp" android:height="28dp" android:viewportWidth="28" android:viewportHeight="28">
+    <!-- 5x5 dot matrix icon from iOS 26 STYLES button in screenshot 2 -->
+    <!-- Center hollow ring dot -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.3" android:pathData="M14,14m-1.6,0a1.6,1.6 0,1 1,3.2 0a1.6,1.6 0,1 1,-3.2 0"/>
+    <!-- Inner cross dots -->
+    <path android:fillColor="#FFFFFF" android:pathData="M14,10m-1.1,0a1.1,1.1 0,1 1,2.2 0a1.1,1.1 0,1 1,-2.2 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M14,18m-1.1,0a1.1,1.1 0,1 1,2.2 0a1.1,1.1 0,1 1,-2.2 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M10,14m-1.1,0a1.1,1.1 0,1 1,2.2 0a1.1,1.1 0,1 1,-2.2 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M18,14m-1.1,0a1.1,1.1 0,1 1,2.2 0a1.1,1.1 0,1 1,-2.2 0"/>
+    <!-- Diagonal inner dots -->
+    <path android:fillColor="#FFFFFF" android:pathData="M10,10m-1.0,0a1.0,1.0 0,1 1,2.0 0a1.0,1.0 0,1 1,-2.0 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M18,10m-1.0,0a1.0,1.0 0,1 1,2.0 0a1.0,1.0 0,1 1,-2.0 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M10,18m-1.0,0a1.0,1.0 0,1 1,2.0 0a1.0,1.0 0,1 1,-2.0 0"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M18,18m-1.0,0a1.0,1.0 0,1 1,2.0 0a1.0,1.0 0,1 1,-2.0 0"/>
+    <!-- Outer edge smaller dots -->
+    <path android:fillColor="#CCFFFFFF" android:pathData="M14,6.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M10,6.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M18,6.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M14,21.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M10,21.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M18,21.5m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M6.5,14m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M6.5,10m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M6.5,18m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M21.5,14m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M21.5,10m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <path android:fillColor="#CCFFFFFF" android:pathData="M21.5,18m-0.75,0a0.75,0.75 0,1 1,1.5 0a0.75,0.75 0,1 1,-1.5 0"/>
+    <!-- 4 corner micro dots -->
+    <path android:fillColor="#99FFFFFF" android:pathData="M6.5,6.5m-0.55,0a0.55,0.55 0,1 1,1.1 0a0.55,0.55 0,1 1,-1.1 0"/>
+    <path android:fillColor="#99FFFFFF" android:pathData="M21.5,6.5m-0.55,0a0.55,0.55 0,1 1,1.1 0a0.55,0.55 0,1 1,-1.1 0"/>
+    <path android:fillColor="#99FFFFFF" android:pathData="M6.5,21.5m-0.55,0a0.55,0.55 0,1 1,1.1 0a0.55,0.55 0,1 1,-1.1 0"/>
+    <path android:fillColor="#99FFFFFF" android:pathData="M21.5,21.5m-0.55,0a0.55,0.55 0,1 1,1.1 0a0.55,0.55 0,1 1,-1.1 0"/>
+</vector>

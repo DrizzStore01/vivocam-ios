@@ -57,22 +57,48 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var preview: PreviewView
     private lateinit var effectPreviewLayer: ImageView
     private lateinit var overlayView: CameraOverlayView
+    private lateinit var topScrim: View
+    private lateinit var bottomScrim: View
     private lateinit var shutter: ImageView
     private lateinit var thumb: ImageView
     private lateinit var evLabel: TextView
     private lateinit var liveBadge: TextView
+    private lateinit var timerCountdownTxt: TextView
     private lateinit var flashOverlay: View
     private lateinit var btnFlash: ImageView
-    private lateinit var btnStyles: ImageView
-    private lateinit var btnEffects: ImageView
-    private lateinit var btnLive: ImageView
-    private lateinit var btnChevron: ImageView
-    private lateinit var btnGrid: TextView
+    private lateinit var btnMenuDots: ImageView
     private lateinit var btnFlip: ImageView
+    private lateinit var btnFormatPill: LinearLayout
+    private lateinit var txtFormatMain: TextView
+    private lateinit var txtFormatSub: TextView
+    private lateinit var tabVideo: TextView
+    private lateinit var tabPhoto: TextView
+
+    // iOS 26 Liquid Glass Pop-Out Card Menu views
+    private lateinit var ios26MenuCard: LinearLayout
+    private lateinit var menuGridContainer: LinearLayout
     private lateinit var effectsPanel: LinearLayout
     private lateinit var effectsContainer: LinearLayout
     private lateinit var effectTitleTxt: TextView
     private lateinit var effectSubTxt: TextView
+
+    private lateinit var menuCircleFlash: FrameLayout
+    private lateinit var menuIconFlash: ImageView
+    private lateinit var menuTxtFlash: TextView
+    private lateinit var menuCircleLive: FrameLayout
+    private lateinit var menuIconLive: ImageView
+    private lateinit var menuTxtLive: TextView
+    private lateinit var menuCircleTimer: FrameLayout
+    private lateinit var menuIconTimer: ImageView
+    private lateinit var menuTxtTimer: TextView
+    private lateinit var menuCircleExposure: FrameLayout
+    private lateinit var menuTxtExposure: TextView
+    private lateinit var menuCircleStyles: FrameLayout
+    private lateinit var menuTxtStyles: TextView
+    private lateinit var menuCircleAspect: FrameLayout
+    private lateinit var menuIconAspectTxt: TextView
+    private lateinit var menuTxtAspect: TextView
+
     private val effectCardViews = ArrayList<LinearLayout>()
     private val effectThumbViews = ArrayList<ImageView>()
     private val zooms by lazy { listOf(findViewById<TextView>(R.id.z1), findViewById<TextView>(R.id.z2), findViewById<TextView>(R.id.z3)) }
@@ -85,7 +111,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var liveOn = true
     private var gridOn = true
-    private var effectsOpen = false
+    private var timerSeconds = 0 // 0, 3, or 10
+    private var aspectMode = 0   // 0 -> 4:3, 1 -> 16:9, 2 -> 1:1
+    private var isHeicLabel = true // toggles display badge "HEIC 24" / "JPEG 13" like iOS 26 top-left pill
+    private var menuOpen = false
+    private var stylesSubOpen = false
     private var currentEffect: IosEffect = IosEffect.STANDARD
     private var lastSavedUri: Uri? = null
 
@@ -133,49 +163,72 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, radius) }
     }
 
+    private val circleOutline = object : ViewOutlineProvider() {
+        override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         preview = findViewById(R.id.preview)
         effectPreviewLayer = findViewById(R.id.effectPreviewLayer)
         overlayView = findViewById(R.id.overlayView)
+        topScrim = findViewById(R.id.topScrim)
+        bottomScrim = findViewById(R.id.bottomScrim)
         shutter = findViewById(R.id.shutter)
         thumb = findViewById(R.id.thumb)
         evLabel = findViewById(R.id.evLabel)
         liveBadge = findViewById(R.id.liveBadge)
+        timerCountdownTxt = findViewById(R.id.timerCountdownTxt)
         flashOverlay = findViewById(R.id.flashOverlay)
         btnFlash = findViewById(R.id.btnFlash)
-        btnStyles = findViewById(R.id.btnStyles)
-        btnEffects = findViewById(R.id.btnEffects)
-        btnLive = findViewById(R.id.btnLive)
-        btnChevron = findViewById(R.id.btnChevron)
-        btnGrid = findViewById(R.id.btnGrid)
+        btnMenuDots = findViewById(R.id.btnMenuDots)
         btnFlip = findViewById(R.id.btnFlip)
+        btnFormatPill = findViewById(R.id.btnFormatPill)
+        txtFormatMain = findViewById(R.id.txtFormatMain)
+        txtFormatSub = findViewById(R.id.txtFormatSub)
+        tabVideo = findViewById(R.id.tabVideo)
+        tabPhoto = findViewById(R.id.tabPhoto)
+
+        ios26MenuCard = findViewById(R.id.ios26MenuCard)
+        menuGridContainer = findViewById(R.id.menuGridContainer)
         effectsPanel = findViewById(R.id.effectsPanel)
         effectsContainer = findViewById(R.id.effectsContainer)
         effectTitleTxt = findViewById(R.id.effectTitleTxt)
         effectSubTxt = findViewById(R.id.effectSubTxt)
 
-        // ---- Authentic 1:1 iPhone 4:3 Edge-to-Edge Viewfinder Layout ----
-        val pw = resources.displayMetrics.widthPixels
-        val ph = pw * 4 / 3
-        val top = dp(52f).toInt()
+        menuCircleFlash = findViewById(R.id.menuCircleFlash)
+        menuIconFlash = findViewById(R.id.menuIconFlash)
+        menuTxtFlash = findViewById(R.id.menuTxtFlash)
+        menuCircleLive = findViewById(R.id.menuCircleLive)
+        menuIconLive = findViewById(R.id.menuIconLive)
+        menuTxtLive = findViewById(R.id.menuTxtLive)
+        menuCircleTimer = findViewById(R.id.menuCircleTimer)
+        menuIconTimer = findViewById(R.id.menuIconTimer)
+        menuTxtTimer = findViewById(R.id.menuTxtTimer)
+        menuCircleExposure = findViewById(R.id.menuCircleExposure)
+        menuTxtExposure = findViewById(R.id.menuTxtExposure)
+        menuCircleStyles = findViewById(R.id.menuCircleStyles)
+        menuTxtStyles = findViewById(R.id.menuTxtStyles)
+        menuCircleAspect = findViewById(R.id.menuCircleAspect)
+        menuIconAspectTxt = findViewById(R.id.menuIconAspectTxt)
+        menuTxtAspect = findViewById(R.id.menuTxtAspect)
+
+        // Full-screen preview feed with iOS 26 translucent top/bottom scrims
         preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         preview.scaleType = PreviewView.ScaleType.FILL_CENTER
-        for (v in listOf(preview, effectPreviewLayer, overlayView, flashOverlay)) {
-            v.layoutParams = FrameLayout.LayoutParams(pw, ph).apply { topMargin = top }
-        }
-        (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph - dp(48f).toInt()
-        (liveBadge.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(10f).toInt() }
-        (evLabel.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(10f).toInt() }
-        thumb.outlineProvider = roundOutline(dp(6f)); thumb.clipToOutline = true
+        thumb.outlineProvider = circleOutline
+        thumb.clipToOutline = true
 
+        applyAspectViewportLayout()
         buildEffectsCarousel()
         updateEffectLayerVisibility()
+        updateFormatPillText()
 
-        shutter.setOnClickListener { takePhoto() }
-        thumb.setOnClickListener { openLastPhotoInGallery() }
+        shutter.setOnClickListener { onShutterClicked() }
+        findViewById<View>(R.id.thumbContainer).setOnClickListener { openLastPhotoInGallery() }
         btnFlip.setOnClickListener {
+            if (menuOpen) closeIos26Menu()
             btnFlip.animate().rotationBy(180f).setDuration(380).setInterpolator(DecelerateInterpolator()).start()
             preview.animate().alpha(0.2f).setDuration(130).withEndAction {
                 lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
@@ -183,26 +236,63 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 preview.animate().alpha(1f).setDuration(280).start()
             }.start()
         }
-        btnFlash.setOnClickListener { cycleFlash() }
-        btnGrid.setOnClickListener {
-            gridOn = !gridOn
-            overlayView.showGrid = gridOn
-            overlayView.showLevel = gridOn
-            updateToggles()
-            btnGrid.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+
+        // Top-left format pill ("HEIC 24" / "JPEG MAX")
+        btnFormatPill.setOnClickListener {
+            isHeicLabel = !isHeicLabel
+            btnFormatPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            updateFormatPillText()
         }
-        btnStyles.setOnClickListener { toggleEffectsDrawer() }
-        btnEffects.setOnClickListener { toggleEffectsDrawer() }
-        btnChevron.setOnClickListener { toggleEffectsDrawer() }
-        findViewById<View>(R.id.modeEffectQuick).setOnClickListener { toggleEffectsDrawer() }
-        btnLive.setOnClickListener {
+
+        // Top-right Flash & 6-dot menu buttons
+        btnFlash.setOnClickListener { cycleFlash() }
+        btnMenuDots.setOnClickListener { toggleIos26Menu(openStylesDirectly = false) }
+
+        // Bottom two-tab pill ("VIDEO" | "PHOTO"): tapping PHOTO opens the iOS 26 pop-out menu just like on iPhone!
+        tabPhoto.setOnClickListener { toggleIos26Menu(openStylesDirectly = false) }
+        tabVideo.setOnClickListener {
+            tabVideo.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            toast("Fokus mode PHOTO aktif (fitur Video menyusul)")
+        }
+
+        // 6 buttons inside the iOS 26 Liquid Glass Pop-Out Card Menu
+        findViewById<View>(R.id.menuBtnFlash).setOnClickListener { cycleFlash() }
+        findViewById<View>(R.id.menuBtnLive).setOnClickListener {
             liveOn = !liveOn
             updateToggles()
-            btnLive.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            menuCircleLive.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (liveOn) showLiveBadgeBriefly()
-            toast(if (liveOn) "LIVE" else "LIVE OFF")
+            toast(if (liveOn) "LIVE ON (60 FPS)" else "LIVE OFF")
             bind()
         }
+        findViewById<View>(R.id.menuBtnTimer).setOnClickListener {
+            timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
+            menuCircleTimer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            updateToggles()
+            toast(if (timerSeconds == 0) "Timer Off" else "Timer ${timerSeconds}s")
+        }
+        findViewById<View>(R.id.menuBtnExposure).setOnClickListener {
+            menuCircleExposure.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            closeIos26Menu()
+            focusAt(overlayView.width / 2f, overlayView.height / 2f)
+            updateEvUi(showPill = true)
+            toast("Geser atas/bawah untuk atur Exposure (± EV)")
+        }
+        findViewById<View>(R.id.menuBtnStyles).setOnClickListener {
+            menuCircleStyles.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            showStylesSubPanel(true)
+        }
+        findViewById<View>(R.id.menuBtnAspect).setOnClickListener {
+            aspectMode = (aspectMode + 1) % 3
+            menuCircleAspect.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            applyAspectViewportLayout()
+            updateToggles()
+        }
+        findViewById<View>(R.id.btnBackToGrid).setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            showStylesSubPanel(false)
+        }
+
         zooms.forEachIndexed { i, v -> v.setOnClickListener { smoothZoom(zoomTargets[i]) } }
         updateToggles()
 
@@ -220,6 +310,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var downX = 0f; var downY = 0f; var moved = false; var multi = false
         preview.setOnTouchListener { v, e ->
+            if (menuOpen && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                closeIos26Menu()
+                return@setOnTouchListener true
+            }
             sg.onTouchEvent(e)
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; moved = false; multi = false; evBase = evIndex }
@@ -229,7 +323,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (moved || abs(dy) > slop * 1.5f) { moved = true; adjustEv(dy) }
                 }
                 MotionEvent.ACTION_UP -> if (!multi && !moved && !sg.isInProgress && abs(e.x - downX) < slop * 3 && abs(e.y - downY) < slop * 3) {
-                    focusAt(e.x, e.y); v.performClick()
+                    focusAt(e.x - overlayView.x, e.y - overlayView.y); v.performClick()
                 }
             }
             true
@@ -237,6 +331,48 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         if (perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) start()
         else requestPermissions(perms, 1)
+    }
+
+    /**
+     * Positions the active aspect ratio frame (4:3, 16:9, or 1:1) and adjusts the translucent iOS 26
+     * top and bottom see-through scrims + floating zoom toggles to match screenshot 1.
+     */
+    private fun applyAspectViewportLayout() {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val frameH = when (aspectMode) {
+            1 -> screenH // 16:9 full vertical
+            2 -> screenW // 1:1 square
+            else -> screenW * 4 / 3 // 4:3 standard iPhone photo
+        }
+        val topBarH = when (aspectMode) {
+            1 -> dp(0f).toInt()
+            2 -> ((screenH - frameH) * 0.36f).toInt()
+            else -> dp(68f).toInt()
+        }
+        val bottomScrimH = (screenH - topBarH - frameH).coerceAtLeast(0)
+
+        topScrim.layoutParams = FrameLayout.LayoutParams(screenW, topBarH).apply { gravity = Gravity.TOP }
+        bottomScrim.layoutParams = FrameLayout.LayoutParams(screenW, bottomScrimH).apply { gravity = Gravity.BOTTOM }
+
+        overlayView.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
+        flashOverlay.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
+
+        // Place floating zoom toggles just above the bottom edge of the 4:3 viewfinder (like screenshot 1)
+        val zoomBottomY = (topBarH + (screenW * 4 / 3) - dp(48f).toInt()).coerceIn(dp(200f).toInt(), screenH - dp(190f).toInt())
+        (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY
+        (liveBadge.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
+        (evLabel.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
+    }
+
+    private fun updateFormatPillText() {
+        if (isHeicLabel) {
+            txtFormatMain.text = "HEIC"
+            txtFormatSub.text = "24"
+        } else {
+            txtFormatMain.text = "JPEG"
+            txtFormatSub.text = "MAX"
+        }
     }
 
     override fun onResume() {
@@ -269,7 +405,64 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     /**
-     * Builds the iPhone-style horizontal filter strip with live square thumbnail previews below the viewfinder.
+     * Toggle the iOS 26 Liquid Glass Pop-Out Card Menu (screenshot 2).
+     */
+    private fun toggleIos26Menu(openStylesDirectly: Boolean) {
+        if (menuOpen) {
+            closeIos26Menu()
+        } else {
+            openIos26Menu(openStylesDirectly)
+        }
+    }
+
+    private fun openIos26Menu(openStylesDirectly: Boolean) {
+        menuOpen = true
+        stylesSubOpen = openStylesDirectly
+        btnMenuDots.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        menuGridContainer.visibility = if (openStylesDirectly) View.GONE else View.VISIBLE
+        effectsPanel.visibility = if (openStylesDirectly) View.VISIBLE else View.GONE
+
+        ios26MenuCard.visibility = View.VISIBLE
+        ios26MenuCard.alpha = 0f
+        ios26MenuCard.scaleX = 0.92f
+        ios26MenuCard.scaleY = 0.92f
+        ios26MenuCard.translationY = dp(40f)
+        ios26MenuCard.animate()
+            .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+            .setDuration(230).setInterpolator(OvershootInterpolator(1.1f))
+            .start()
+        updateToggles()
+    }
+
+    private fun closeIos26Menu() {
+        if (!menuOpen) return
+        menuOpen = false
+        stylesSubOpen = false
+        ios26MenuCard.animate()
+            .alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(dp(40f))
+            .setDuration(180).setInterpolator(DecelerateInterpolator())
+            .withEndAction { ios26MenuCard.visibility = View.GONE }
+            .start()
+        updateToggles()
+    }
+
+    private fun showStylesSubPanel(show: Boolean) {
+        stylesSubOpen = show
+        if (show) {
+            menuGridContainer.visibility = View.GONE
+            effectsPanel.visibility = View.VISIBLE
+            effectsPanel.alpha = 0f
+            effectsPanel.animate().alpha(1f).setDuration(180).start()
+        } else {
+            effectsPanel.visibility = View.GONE
+            menuGridContainer.visibility = View.VISIBLE
+            menuGridContainer.alpha = 0f
+            menuGridContainer.animate().alpha(1f).setDuration(180).start()
+        }
+    }
+
+    /**
+     * Builds the iPhone Photographic Styles & Filters strip inside the Liquid Glass card.
      */
     private fun buildEffectsCarousel() {
         effectsContainer.removeAllViews()
@@ -280,7 +473,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                val lp = LinearLayout.LayoutParams(dp(64f).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+                val lp = LinearLayout.LayoutParams(dp(66f).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.marginEnd = dp(8f).toInt()
                 layoutParams = lp
                 setOnClickListener { selectEffect(fx, true) }
@@ -288,19 +481,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
             val label = TextView(this).apply {
                 text = fx.title
-                textSize = 9.5f
+                textSize = 10f
                 gravity = Gravity.CENTER
                 maxLines = 1
                 setTextColor(0xCCFFFFFF.toInt())
                 paint.isFakeBoldText = true
                 val lLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                lLp.bottomMargin = dp(4f).toInt()
+                lLp.bottomMargin = dp(5f).toInt()
                 layoutParams = lLp
             }
 
-            // Square filter preview tile (just like iPhone's filter strip squares)
             val squareBox = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(54f).toInt(), dp(54f).toInt())
+                layoutParams = LinearLayout.LayoutParams(dp(56f).toInt(), dp(56f).toInt())
                 setPadding(dp(2f).toInt(), dp(2f).toInt(), dp(2f).toInt(), dp(2f).toInt())
             }
             val thumbImg = ImageView(this).apply {
@@ -308,10 +500,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(3f)
+                    cornerRadius = dp(8f)
                     setColor(fx.badgeColor and 0x55FFFFFF)
                 }
-                outlineProvider = roundOutline(dp(3f))
+                outlineProvider = roundOutline(dp(8f))
                 clipToOutline = true
             }
             squareBox.addView(thumbImg)
@@ -334,9 +526,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateEffectLayerVisibility() {
-        // NEVER use PreviewView.setLayerType or setRenderEffect (which freezes TextureView on MediaTek/PowerVR).
-        // Instead, when an effect other than ORIGINAL is active, `effectPreviewLayer` renders the live color-graded
-        // camera stream at 30fps on top of PreviewView without ever freezing!
         if (currentEffect == IosEffect.ORIGINAL) {
             effectPreviewLayer.visibility = View.GONE
         } else {
@@ -354,19 +543,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val selected = fx == currentEffect
             val label = card.getChildAt(0) as? TextView
             val squareBox = card.getChildAt(1) as? FrameLayout
-            label?.setTextColor(if (selected) 0xFFFFD60A.toInt() else 0x99FFFFFF.toInt())
+            label?.setTextColor(if (selected) 0xFFFFD60A.toInt() else 0xAAFFFFFF.toInt())
             squareBox?.setBackgroundResource(if (selected) R.drawable.filter_thumb_selected else R.drawable.filter_thumb_normal)
         }
     }
 
-    /**
-     * Called on each camera frame from ImageAnalysis.
-     * Renders the real-time color-graded viewfinder bitmap (when an effect is active)
-     * and periodically updates the mini square thumbnails inside the iOS filter tray.
-     */
     private fun onRealtimeEffectFrame(frame: Frame, w: Int, h: Int, rot: Int) {
         val fx = currentEffect
-        val trayOpen = effectsOpen
+        val trayOpen = menuOpen && stylesSubOpen
         if (fx == IosEffect.ORIGINAL && !trayOpen) return
         if (previewFxBusy) return
         previewFxBusy = true
@@ -386,7 +570,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                         }
                     }
                 }
-                // Update live filter strip square thumbnails every ~350ms when the filter drawer is open
                 val nowMs = System.currentTimeMillis()
                 if (trayOpen && nowMs - lastThumbUpdateMs > 350L) {
                     lastThumbUpdateMs = nowMs
@@ -405,23 +588,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 previewFxBusy = false
             }
         }
-    }
-
-    private fun toggleEffectsDrawer() {
-        effectsOpen = !effectsOpen
-        btnEffects.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        btnChevron.setImageResource(if (effectsOpen) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up)
-        if (effectsOpen) {
-            effectsPanel.visibility = View.VISIBLE
-            effectsPanel.alpha = 0f
-            effectsPanel.translationY = dp(16f)
-            effectsPanel.animate().alpha(1f).translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
-        } else {
-            effectsPanel.animate().alpha(0f).translationY(dp(16f)).setDuration(160).withEndAction {
-                effectsPanel.visibility = View.GONE
-            }.start()
-        }
-        updateToggles()
     }
 
     private fun showLiveBadgeBriefly() {
@@ -459,13 +625,58 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updateToggles() {
         val yellow = 0xFFFFD60A.toInt()
         val white = 0xFFFFFFFF.toInt()
-        val muted = 0x77FFFFFF.toInt()
-        btnLive.setImageResource(if (liveOn) R.drawable.ic_live else R.drawable.ic_live_off)
-        btnLive.setColorFilter(if (liveOn) yellow else white)
-        btnGrid.setTextColor(if (gridOn) yellow else muted)
+
+        // Top-right flash icon & Menu card FLASH circle
+        val flashRes = when (flashMode) {
+            ImageCapture.FLASH_MODE_AUTO -> R.drawable.ic_flash_auto
+            ImageCapture.FLASH_MODE_ON -> R.drawable.ic_flash_on
+            else -> R.drawable.ic_flash_off
+        }
+        btnFlash.setImageResource(flashRes)
+        menuIconFlash.setImageResource(flashRes)
+        val flashActive = flashMode != ImageCapture.FLASH_MODE_OFF
+        btnFlash.setColorFilter(if (flashActive) yellow else white)
+        menuIconFlash.setColorFilter(if (flashActive) yellow else white)
+        menuCircleFlash.setBackgroundResource(if (flashActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtFlash.text = when (flashMode) {
+            ImageCapture.FLASH_MODE_ON -> "FLASH ON"
+            ImageCapture.FLASH_MODE_AUTO -> "FLASH A"
+            else -> "FLASH"
+        }
+        menuTxtFlash.setTextColor(if (flashActive) yellow else white)
+
+        // Menu card LIVE circle
+        menuIconLive.setColorFilter(if (liveOn) yellow else white)
+        menuCircleLive.setBackgroundResource(if (liveOn) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtLive.text = if (liveOn) "LIVE" else "LIVE OFF"
+        menuTxtLive.setTextColor(if (liveOn) yellow else white)
+
+        // Menu card TIMER circle
+        val timerActive = timerSeconds > 0
+        menuIconTimer.setColorFilter(if (timerActive) yellow else white)
+        menuCircleTimer.setBackgroundResource(if (timerActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtTimer.text = if (timerActive) "TIMER ${timerSeconds}S" else "TIMER"
+        menuTxtTimer.setTextColor(if (timerActive) yellow else white)
+
+        // Menu card EXPOSURE circle
+        val evChanged = evIndex != 0
+        menuCircleExposure.setBackgroundResource(if (evChanged) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtExposure.setTextColor(if (evChanged) yellow else white)
+
+        // Menu card STYLES circle
         val fxActive = currentEffect != IosEffect.ORIGINAL
-        btnEffects.setColorFilter(if (fxActive || effectsOpen) yellow else white)
-        btnStyles.setColorFilter(if (fxActive) yellow else white)
+        menuCircleStyles.setBackgroundResource(if (fxActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtStyles.text = if (fxActive) currentEffect.title.uppercase(Locale.US) else "STYLES"
+        menuTxtStyles.setTextColor(if (fxActive) yellow else white)
+
+        // Menu card ASPECT circle
+        val aspectStr = when (aspectMode) { 1 -> "16:9"; 2 -> "1:1"; else -> "4:3" }
+        menuIconAspectTxt.text = aspectStr
+        menuCircleAspect.setBackgroundResource(if (aspectMode != 0) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtAspect.text = "ASPECT"
+
+        // Top-right 6-dot menu icon tint
+        btnMenuDots.setColorFilter(if (menuOpen) yellow else white)
     }
 
     private fun start() {
@@ -494,7 +705,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .build()
         imageCapture = ic
         try {
-            // Always bind ImageAnalysis so both 60fps Live Photo and Real-Time Non-Freezing Effect Preview work seamlessly
             val an = ImageAnalysis.Builder()
                 .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
                     .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
@@ -531,16 +741,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> ImageCapture.FLASH_MODE_OFF
         }
         imageCapture?.flashMode = flashMode
-        btnFlash.setImageResource(when (flashMode) {
-            ImageCapture.FLASH_MODE_AUTO -> R.drawable.ic_flash_auto
-            ImageCapture.FLASH_MODE_ON -> R.drawable.ic_flash_on
-            else -> R.drawable.ic_flash_off
-        })
-        if (flashMode == ImageCapture.FLASH_MODE_ON) {
-            btnFlash.clearColorFilter()
-        } else {
-            btnFlash.setColorFilter(if (flashMode == ImageCapture.FLASH_MODE_AUTO) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
-        }
+        updateToggles()
         btnFlash.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction { btnFlash.animate().scaleX(1f).scaleY(1f).setDuration(140).start() }.start()
         btnFlash.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
@@ -579,8 +780,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val on = i == active
             v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else zoomTargets[i].toInt().toString()
             v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
-            v.setBackgroundResource(if (on) R.drawable.zoom_chip_active else R.drawable.zoom_chip_inactive)
-            val s = if (on) 1.08f else 0.92f
+            v.setBackgroundResource(if (on) R.drawable.zoom_active_ios26 else R.drawable.zoom_inactive_ios26)
+            val s = if (on) 1.05f else 0.94f
             if (abs(v.scaleX - s) > 0.01f) v.animate().scaleX(s).scaleY(s).setDuration(150).start()
         }
     }
@@ -588,13 +789,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // ---------- iOS focus square + vertical sun EV slider ----------
     private fun focusAt(x: Float, y: Float) {
         val c = camera ?: return
-        val pt = preview.meteringPointFactory.createPoint(x, y)
+        val clampedX = x.coerceIn(dp(36f), overlayView.width - dp(36f))
+        val clampedY = y.coerceIn(dp(36f), overlayView.height - dp(36f))
+        val pt = preview.meteringPointFactory.createPoint(clampedX, clampedY + overlayView.y)
         c.cameraControl.startFocusAndMetering(
             FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
                 .setAutoCancelDuration(4, TimeUnit.SECONDS).build())
 
-        overlayView.focusX = x
-        overlayView.focusY = y
+        overlayView.focusX = clampedX
+        overlayView.focusY = clampedY
         overlayView.focusVisible = true
         overlayView.focusAlpha = 1f
         focusAnim?.cancel()
@@ -620,6 +823,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val maxAbs = maxOf(1, maxOf(abs(range.lower), abs(range.upper))).toFloat()
         overlayView.evNorm = (evIndex / maxAbs).coerceIn(-1f, 1f)
         overlayView.invalidate()
+        updateToggles()
         if (showPill && evIndex != 0) {
             val evVal = evIndex * st.exposureCompensationStep.toFloat()
             evLabel.text = String.format(Locale.US, "☀ %+.1f", evVal)
@@ -692,7 +896,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun takePhoto() {
+    private fun onShutterClicked() {
+        if (busy) return
+        if (menuOpen) closeIos26Menu()
+        if (timerSeconds > 0) {
+            busy = true
+            runCountdownAndTakePhoto(timerSeconds)
+        } else {
+            takePhotoImmediate()
+        }
+    }
+
+    private fun runCountdownAndTakePhoto(rem: Int) {
+        if (rem <= 0) {
+            timerCountdownTxt.visibility = View.GONE
+            busy = false
+            takePhotoImmediate()
+            return
+        }
+        timerCountdownTxt.text = rem.toString()
+        timerCountdownTxt.visibility = View.VISIBLE
+        timerCountdownTxt.scaleX = 1.4f
+        timerCountdownTxt.scaleY = 1.4f
+        timerCountdownTxt.alpha = 1f
+        timerCountdownTxt.animate().scaleX(1f).scaleY(1f).alpha(0.35f).setDuration(850).start()
+        shutter.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        ui.postDelayed({ runCountdownAndTakePhoto(rem - 1) }, 1000)
+    }
+
+    private fun takePhotoImmediate() {
         val ic = imageCapture ?: return
         val cam = camera ?: return
         if (busy) return
@@ -823,7 +1055,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val temps = ArrayList<File>()
             try {
                 temps.add(photo)
-                // 1) Encode 60fps stabilized Live Photo video FIRST and free frame buffers immediately
                 var mp4Bytes: ByteArray? = null
                 var mappedOffUs = 0L
                 val frames = shot.frames?.toMutableList()
@@ -837,7 +1068,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     }
                 }
 
-                // 2) Apply full-res iPhone Photographic Style / Effect to the 13MP JPEG photo
                 var jpegFile = photo
                 if (chosenEffect != IosEffect.ORIGINAL) {
                     val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
@@ -883,8 +1113,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         try {
             if (Build.VERSION.SDK_INT >= 29) thumb.setImageBitmap(contentResolver.loadThumbnail(uri, Size(200, 200), null))
             else thumb.setImageURI(uri)
-            thumb.scaleX = 0.7f; thumb.scaleY = 0.7f
-            thumb.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(OvershootInterpolator(2f)).start()
+            val c = findViewById<View>(R.id.thumbContainer)
+            c.scaleX = 0.7f; c.scaleY = 0.7f
+            c.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(OvershootInterpolator(2f)).start()
         } catch (_: Exception) {}
     }
 
