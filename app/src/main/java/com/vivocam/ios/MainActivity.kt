@@ -196,6 +196,7 @@ class MainActivity : AppCompatActivity() {
         val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val pv = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
+            .setPreviewStabilizationEnabled(true)
             .build().also { it.setSurfaceProvider(preview.surfaceProvider) }
         val ic = ImageCapture.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)

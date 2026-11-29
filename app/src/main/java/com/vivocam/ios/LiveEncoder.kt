@@ -8,21 +8,24 @@ import android.media.MediaMuxer
 import java.io.File
 
 object LiveEncoder {
-    fun encode(frames: List<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true, rawPresentationUs: Long = 0L): Long {
-        if (frames.size < 6) return -1L
+    fun encode(rawFrames: List<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true, rawPresentationUs: Long = 0L): Long {
+        if (rawFrames.size < 6) return -1L
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var started = false
         try {
+            // 1) Apply iPhone tone on the raw 30fps frames first (2x faster than grading after 60fps doubling)
             if (applyTone) {
-                // Use a single consistent average luma across the whole clip so brightness never flickers frame-to-frame
-                val clipLuma = frames.sumOf { it.luma } / frames.size
-                Tone.applyYuvI420Clip(frames, w, h, clipLuma)
+                val clipLuma = rawFrames.sumOf { it.luma } / rawFrames.size
+                Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma)
             }
+            // 2) Run In-App EIS Video Stabilizer + 60 FPS Motion Interpolation Engine
+            val frames = LiveStabilizer.stabilizeAndInterpolate60Fps(rawFrames, w, h)
+
             val fmt = MediaFormat.createVideoFormat("video/avc", w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_BIT_RATE, 14_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 60)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             codec = MediaCodec.createEncoderByType("video/avc")
@@ -31,8 +34,7 @@ object LiveEncoder {
             muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer.setOrientationHint(rotation)
 
-            // Build smooth monotonic timestamps (clamping any ISP stall gap > 75ms during high-res JPEG capture
-            // so No-Flash Live Photo plays back completely smooth without a freeze in the middle).
+            // Build smooth 60fps monotonic timestamps (~16,667 us per frame)
             val rawBaseTs = frames[0].ts
             val targetPhotoRawUs = rawPresentationUs
             val ptsListUs = LongArray(frames.size)
@@ -42,8 +44,8 @@ object LiveEncoder {
             for (i in frames.indices) {
                 if (i > 0) {
                     val rawDtUs = (frames[i].ts - frames[i - 1].ts) / 1000L
-                    // Clamp any camera HAL pause (e.g. 400ms stall while taking JPEG) to a smooth ~42ms step
-                    val stepUs = rawDtUs.coerceIn(24_000L, 48_000L)
+                    // At 60fps, nominal step is ~16,667us; clamp any ISP pause so playback is locked at silky 60fps
+                    val stepUs = rawDtUs.coerceIn(13_000L, 22_000L)
                     accUs += stepUs
                 }
                 ptsListUs[i] = accUs
@@ -58,7 +60,7 @@ object LiveEncoder {
             val info = MediaCodec.BufferInfo()
             var idx = 0; var inDone = false; var outDone = false; var track = -1
             var guard = 0
-            while (!outDone && guard++ < 25000) {
+            while (!outDone && guard++ < 40000) {
                 if (!inDone) {
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {
