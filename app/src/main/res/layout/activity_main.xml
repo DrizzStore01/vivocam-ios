@@ -47,6 +47,12 @@
         android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold"
         android:background="@drawable/liquid_glass_pill" android:paddingHorizontal="11dp" android:paddingVertical="3dp" />
 
+    <!-- Recording timer pill (iOS red capsule) -->
+    <TextView android:id="@+id/recTimerPill" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal" android:layout_marginTop="72dp" android:visibility="gone"
+        android:text="00:00" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold"
+        android:background="@drawable/rec_timer_pill_ios26" android:paddingHorizontal="12dp" android:paddingVertical="3dp" />
+
     <!-- 5) iOS 26 Top Bar: Left "HEIC 24" Liquid Glass Pill | Right Dual-Icon (Flash + 6-Dot Menu) Liquid Glass Pill -->
     <FrameLayout android:id="@+id/topBar" android:layout_width="match_parent" android:layout_height="56dp"
         android:layout_gravity="top" android:layout_marginTop="6dp" android:paddingHorizontal="16dp">

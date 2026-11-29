@@ -37,6 +37,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -136,6 +144,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var perspTransitionAnim: ValueAnimator? = null
     private var lastSavedUri: Uri? = null
 
+    // ---- Video mode state ----
+    private var videoMode = false
+    private var videoHd60 = true
+    private var isRecording = false
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
+    @Volatile private var videoEngine: IosVideoEngine? = null
+    @Volatile private var lastFedFrameTs = 0L
+    private var videoOutFile: File? = null
+    private var recStartMs = 0L
+    private lateinit var recTimerPill: TextView
+    private val recTick = object : Runnable {
+        override fun run() {
+            val sec = ((System.currentTimeMillis() - recStartMs) / 1000L).toInt()
+            recTimerPill.text = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
+            ui.postDelayed(this, 400)
+        }
+    }
+
     private val live = LiveBuffer()
     private val analysisExec = Executors.newSingleThreadExecutor()
     private val previewFxExec = Executors.newSingleThreadExecutor()
@@ -188,6 +215,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun loadSavedPreferences() {
         isHeicLabel = prefs.getBoolean("is_heic_24", true)
+        videoHd60 = prefs.getBoolean("video_hd60", true)
         liveOn = prefs.getBoolean("live_on", true)
         flashMode = prefs.getInt("flash_mode", ImageCapture.FLASH_MODE_OFF)
         timerSeconds = prefs.getInt("timer_seconds", 0)
@@ -208,6 +236,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun savePreferences() {
         prefs.edit()
             .putBoolean("is_heic_24", isHeicLabel)
+            .putBoolean("video_hd60", videoHd60)
             .putBoolean("live_on", liveOn)
             .putInt("flash_mode", flashMode)
             .putInt("timer_seconds", timerSeconds)
@@ -243,6 +272,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         txtFormatSub = findViewById(R.id.txtFormatSub)
         tabVideo = findViewById(R.id.tabVideo)
         tabPhoto = findViewById(R.id.tabPhoto)
+        recTimerPill = findViewById(R.id.recTimerPill)
         z05Btn = findViewById(R.id.z05)
 
         ios26MenuCard = findViewById(R.id.ios26MenuCard)
@@ -294,6 +324,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         shutter.setOnClickListener { onShutterClicked() }
         findViewById<View>(R.id.thumbContainer).setOnClickListener { openLastPhotoInGallery() }
         btnFlip.setOnClickListener {
+            if (isRecording) return@setOnClickListener
             if (menuOpen) closeIos26Menu()
             btnFlip.animate().rotationBy(180f).setDuration(380).setInterpolator(DecelerateInterpolator()).start()
             preview.animate().alpha(0.2f).setDuration(130).withEndAction {
@@ -304,19 +335,32 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         btnFormatPill.setOnClickListener {
-            isHeicLabel = !isHeicLabel
+            if (isRecording) return@setOnClickListener
             btnFormatPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            updateFormatPillText()
-            savePreferences()
-            toast(if (isHeicLabel) "HEIC 24MP (Super-Res Detail & Hemat Memori)" else "JPEG MAX (100% Uncompressed Maximum Quality)")
+            if (videoMode) {
+                videoHd60 = !videoHd60
+                updateFormatPillText()
+                savePreferences()
+                toast(if (videoHd60) "HD · 60fps (EIS + Effect + .5x, diproses real-time)" else "FHD · 30fps (1080p 24 Mbps, tanpa Effect)")
+                bind()
+            } else {
+                isHeicLabel = !isHeicLabel
+                updateFormatPillText()
+                savePreferences()
+                toast(if (isHeicLabel) "HEIC 24MP (Super-Res Detail & Hemat Memori)" else "JPEG MAX (100% Uncompressed Maximum Quality)")
+            }
         }
 
         btnFlash.setOnClickListener { cycleFlash() }
         btnMenuDots.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
-        tabPhoto.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
+        tabPhoto.setOnClickListener {
+            if (isRecording) return@setOnClickListener
+            if (videoMode) setVideoMode(false) else toggleIos26Menu(targetSubPanel = 0)
+        }
         tabVideo.setOnClickListener {
+            if (isRecording) return@setOnClickListener
             tabVideo.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            toast("Fokus mode PHOTO aktif (fitur Video menyusul)")
+            setVideoMode(true)
         }
 
         // 0.5x Ultra-Wide Perspective Zoom Toggle button (.5)
@@ -511,7 +555,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateFormatPillText() {
-        if (isHeicLabel) {
+        if (videoMode) {
+            txtFormatMain.text = if (videoHd60) "HD" else "FHD"
+            txtFormatSub.text = if (videoHd60) "60" else "30"
+        } else if (isHeicLabel) {
             txtFormatMain.text = "HEIC"
             txtFormatSub.text = "24"
         } else {
@@ -528,6 +575,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onPause() {
         super.onPause()
         savePreferences()
+        if (isRecording) stopRecording()
         sensorManager?.unregisterListener(this)
     }
 
@@ -666,6 +714,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateEffectLayerVisibility() {
+        if (videoMode && !videoHd60) { effectPreviewLayer.visibility = View.GONE; return }
         val needsLiveRender = currentEffect != IosEffect.ORIGINAL || currentPerspective.isActive
         if (!needsLiveRender) {
             effectPreviewLayer.visibility = View.GONE
@@ -761,6 +810,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
         super.onRequestPermissionsResult(rc, p, r)
+        if (rc == 2) {
+            if (r.isEmpty() || r[0] != PackageManager.PERMISSION_GRANTED) toast("Izin mikrofon ditolak, video direkam tanpa suara")
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) start()
         else { toast("Izin kamera diperlukan"); finish() }
     }
@@ -830,12 +883,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun bind() {
         val p = provider ?: return
+        if (isRecording) return
         p.unbindAll()
         live.reset()
         evIndex = 0
         overlayView.evNorm = 0f
         zoomAnim?.cancel()
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+        if (videoMode && !videoHd60) { bindFhd(p, selector); return }
         val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val pv = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
@@ -861,6 +916,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val lf = live.latestFrame
                     if (lf != null) {
                         onRealtimeEffectFrame(lf, live.width, live.height, live.rotation)
+                        val ve = videoEngine
+                        if (ve != null && lf.ts != lastFedFrameTs) {
+                            lastFedFrameTs = lf.ts
+                            ve.onCameraFrame(lf)
+                        }
                     }
                 } finally {
                     img.close()
@@ -1106,6 +1166,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun onShutterClicked() {
+        if (videoMode) { onVideoShutterClicked(); return }
         if (busy) return
         if (menuOpen) closeIos26Menu()
         if (timerSeconds > 0) {
@@ -1317,6 +1378,147 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return null
         if (Build.VERSION.SDK_INT >= 29) {
             val u = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            contentResolver.update(uri, u, null, null)
+        }
+        return uri
+    }
+
+
+    // ================= VIDEO MODE =================
+    private fun hasAudioPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun setVideoMode(video: Boolean) {
+        if (isRecording || busy || video == videoMode) return
+        videoMode = video
+        if (video && !hasAudioPermission()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+        val yellow = 0xFFFFD60A.toInt(); val white = 0xE6FFFFFF.toInt()
+        tabPhoto.setTextColor(if (video) white else yellow)
+        tabVideo.setTextColor(if (video) yellow else white)
+        tabPhoto.setBackgroundResource(if (video) 0 else R.drawable.liquid_mode_active_pill)
+        tabVideo.setBackgroundResource(if (video) R.drawable.liquid_mode_active_pill else 0)
+        shutter.setImageResource(if (video) R.drawable.shutter_video_ios26 else R.drawable.shutter_ios26)
+        updateFormatPillText()
+        updateEffectLayerVisibility()
+        bind()
+    }
+
+    private fun bindFhd(p: ProcessCameraProvider, selector: CameraSelector) {
+        val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        val pv = Preview.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
+            .build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.fromOrderedList(
+                listOf(Quality.FHD, Quality.HD, Quality.SD),
+                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+            .setTargetVideoEncodingBitRate(24_000_000)
+            .build()
+        val vc = VideoCapture.withOutput(recorder)
+        videoCapture = vc
+        imageCapture = null
+        try {
+            camera = p.bindToLifecycle(this, selector, pv, vc)
+            effectPreviewLayer.visibility = View.GONE
+            updateZoomUi(1f)
+        } catch (e: Exception) {
+            toast("FHD tidak didukung, pindah ke HD · 60")
+            videoHd60 = true
+            updateFormatPillText()
+            bind()
+        }
+    }
+
+    private fun onVideoShutterClicked() {
+        if (isRecording) stopRecording() else startRecording()
+    }
+
+    private fun startRecording() {
+        val cam = camera ?: return
+        if (videoHd60) {
+            val fw = live.width; val fh = live.height
+            if (fw <= 0 || fh <= 0) { toast("Kamera belum siap, coba lagi"); return }
+            val out = File(cacheDir, "vid_${System.nanoTime()}.mp4")
+            val eng = IosVideoEngine(
+                fw, fh, live.rotation, lensFacing == CameraSelector.LENS_FACING_FRONT,
+                currentEffect, { currentPerspective }, hasAudioPermission(), out
+            )
+            if (!eng.start()) { toast("Gagal mulai rekam"); return }
+            videoOutFile = out
+            lastFedFrameTs = 0L
+            videoEngine = eng
+        } else {
+            val vc = videoCapture ?: return
+            val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "VID_$ts")
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/VivoCam")
+            }
+            val opts = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+                .setContentValues(cv).build()
+            var pending = vc.output.prepareRecording(this, opts)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                pending = pending.withAudioEnabled()
+            }
+            activeRecording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
+                if (ev is VideoRecordEvent.Finalize) {
+                    activeRecording = null
+                    if (!ev.hasError()) {
+                        lastSavedUri = ev.outputResults.outputUri
+                        showThumb(ev.outputResults.outputUri)
+                    } else toast("Rekam gagal (kode ${ev.error})")
+                }
+            }
+        }
+        isRecording = true
+        if (flashMode == ImageCapture.FLASH_MODE_ON && cam.cameraInfo.hasFlashUnit()) cam.cameraControl.enableTorch(true)
+        recStartMs = System.currentTimeMillis()
+        recTimerPill.text = "00:00"
+        recTimerPill.visibility = View.VISIBLE
+        ui.post(recTick)
+        shutter.setImageResource(R.drawable.shutter_video_recording_ios26)
+        shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    private fun stopRecording() {
+        if (!isRecording) return
+        isRecording = false
+        ui.removeCallbacks(recTick)
+        recTimerPill.visibility = View.GONE
+        shutter.setImageResource(R.drawable.shutter_video_ios26)
+        shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        camera?.cameraControl?.enableTorch(false)
+        val eng = videoEngine
+        if (eng != null) {
+            videoEngine = null
+            val out = videoOutFile
+            toast("Menyimpan video...")
+            procExec.execute {
+                val ok = try { eng.stop() } catch (_: Throwable) { false }
+                var uri: Uri? = null
+                if (ok && out != null) uri = saveVideoFile(out)
+                out?.delete()
+                runOnUiThread {
+                    if (uri != null) { lastSavedUri = uri; showThumb(uri) } else toast("Gagal menyimpan video")
+                }
+            }
+        } else {
+            activeRecording?.stop()
+        }
+    }
+
+    private fun saveVideoFile(src: File): Uri? {
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "VID_${ts}_60.mp4")
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) { put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/VivoCam"); put(MediaStore.Video.Media.IS_PENDING, 1) }
+        }
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv) ?: return null
+        contentResolver.openOutputStream(uri)?.use { os -> src.inputStream().use { it.copyTo(os) } } ?: return null
+        if (Build.VERSION.SDK_INT >= 29) {
+            val u = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             contentResolver.update(uri, u, null, null)
         }
         return uri
