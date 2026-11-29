@@ -166,12 +166,20 @@ object Tone {
      * Uses identical YCbCr chroma shift + saturation + tone curve as the Live Photo video engine
      * and includes OOM-safe memory recovery so it never silently fails on 3GB RAM.
      */
-    fun apply(src: File, dst: File, fx: IosEffect = IosEffect.STANDARD): Boolean {
-        if (fx == IosEffect.ORIGINAL) return false
+    fun apply(
+        src: File,
+        dst: File,
+        fx: IosEffect = IosEffect.STANDARD,
+        perspective: PerspectiveConfig = PerspectiveConfig.NONE
+    ): Boolean {
+        if (fx == IosEffect.ORIGINAL && !perspective.isActive) return false
         var bmp: Bitmap? = null
         try {
             // Free any lingering heap from video encoding before allocating full-res 13MP Bitmap
             Runtime.getRuntime().gc()
+
+            val exifIn = ExifInterface(src.path)
+            val exifOrient = exifIn.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
 
             val small = BitmapFactory.decodeFile(src.path, BitmapFactory.Options().apply { inSampleSize = 32 }) ?: return false
             val gw = small.width; val gh = small.height
@@ -196,94 +204,125 @@ object Tone {
             bmp = full
             val w = full.width; val h = full.height
 
-            val xi = IntArray(w); val xf = FloatArray(w)
-            for (x in 0 until w) {
-                val g = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
-                val i = minOf(g.toInt(), maxOf(gw - 2, 0))
-                xi[x] = i; xf[x] = g - i
-            }
-            val tLut = buildToneLut(fx)
-            val finalGrid = grid
+            if (fx != IosEffect.ORIGINAL) {
+                val xi = IntArray(w); val xf = FloatArray(w)
+                for (x in 0 until w) {
+                    val g = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+                    val i = minOf(g.toInt(), maxOf(gw - 2, 0))
+                    xi[x] = i; xf[x] = g - i
+                }
+                val tLut = buildToneLut(fx)
+                val finalGrid = grid
 
-            val pool = Executors.newFixedThreadPool(3)
-            try {
-                val rowsPer = 64
-                val tasks = (0 until h step rowsPer).map { y0 ->
-                    Callable {
-                        val n = minOf(rowsPer, h - y0)
-                        val px = IntArray(w * n)
-                        full.getPixels(px, 0, w, 0, y0, w, n)
-                        val rowB = FloatArray(gw + 1)
-                        for (ry in 0 until n) {
-                            val y = y0 + ry
-                            val gy = ((y + 0.5f) * gh / h - 0.5f).coerceIn(0f, (gh - 1).toFloat())
-                            val j = minOf(gy.toInt(), maxOf(gh - 2, 0)); val fy = gy - j
-                            val j1 = minOf(j + 1, gh - 1)
-                            for (k in 0 until gw) rowB[k] = finalGrid[j * gw + k] * (1 - fy) + finalGrid[j1 * gw + k] * fy
-                            rowB[gw] = rowB[gw - 1]
-                            val base = ry * w
-                            for (x in 0 until w) {
-                                val p = px[base + x]
-                                var r = ((p shr 16) and 255).toFloat()
-                                var g = ((p shr 8) and 255).toFloat()
-                                var b = (p and 255).toFloat()
-                                val i = xi[x]
-                                val bl = rowB[i] + (rowB[i + 1] - rowB[i]) * xf[x]
-                                val l = 0.299f * r + 0.587f * g + 0.114f * b
+                val pool = Executors.newFixedThreadPool(3)
+                try {
+                    val rowsPer = 64
+                    val tasks = (0 until h step rowsPer).map { y0 ->
+                        Callable {
+                            val n = minOf(rowsPer, h - y0)
+                            val px = IntArray(w * n)
+                            full.getPixels(px, 0, w, 0, y0, w, n)
+                            val rowB = FloatArray(gw + 1)
+                            for (ry in 0 until n) {
+                                val y = y0 + ry
+                                val gy = ((y + 0.5f) * gh / h - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+                                val j = minOf(gy.toInt(), maxOf(gh - 2, 0)); val fy = gy - j
+                                val j1 = minOf(j + 1, gh - 1)
+                                for (k in 0 until gw) rowB[k] = finalGrid[j * gw + k] * (1 - fy) + finalGrid[j1 * gw + k] * fy
+                                rowB[gw] = rowB[gw - 1]
+                                val base = ry * w
+                                for (x in 0 until w) {
+                                    val p = px[base + x]
+                                    var r = ((p shr 16) and 255).toFloat()
+                                    var g = ((p shr 8) and 255).toFloat()
+                                    var b = (p and 255).toFloat()
+                                    val i = xi[x]
+                                    val bl = rowB[i] + (rowB[i + 1] - rowB[i]) * xf[x]
+                                    val l = 0.299f * r + 0.587f * g + 0.114f * b
 
-                                val cb = 128f - 0.1687f * r - 0.3313f * g + 0.5f * b
-                                val cr = 128f + 0.5f * r - 0.4187f * g - 0.0813f * b
-                                var sk = minOf(minOf((cb - 72f) / 8f, (130f - cb) / 8f), minOf((cr - 130f) / 8f, (176f - cr) / 8f))
-                                sk = if (l < 40f || fx.mono) 0f else sk.coerceIn(0f, 1f)
+                                    val cb = 128f - 0.1687f * r - 0.3313f * g + 0.5f * b
+                                    val cr = 128f + 0.5f * r - 0.4187f * g - 0.0813f * b
+                                    var sk = minOf(minOf((cb - 72f) / 8f, (130f - cb) / 8f), minOf((cr - 130f) / 8f, (176f - cr) / 8f))
+                                    sk = if (l < 40f || fx.mono) 0f else sk.coerceIn(0f, 1f)
 
-                                // 1) Smart-HDR local shadow lift / highlight recovery / clarity
-                                var gain = 1f + fx.shadowK * (1f - bl / 140f).coerceIn(0f, 1f)
-                                if (bl > 170f) gain -= fx.hiK * (bl - 170f) / 85f
-                                val clar = fx.clarity * (1f - 0.65f * sk) * (l - bl)
-                                r = r * gain + clar; g = g * gain + clar; b = b * gain + clar
+                                    var gain = 1f + fx.shadowK * (1f - bl / 140f).coerceIn(0f, 1f)
+                                    if (bl > 170f) gain -= fx.hiK * (bl - 170f) / 85f
+                                    val clar = fx.clarity * (1f - 0.65f * sk) * (l - bl)
+                                    r = r * gain + clar; g = g * gain + clar; b = b * gain + clar
 
-                                val l2 = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 255f)
-                                if (fx.mono) {
-                                    val m = tLut[l2.toInt()]
-                                    px[base + x] = (0xFF shl 24) or (m shl 16) or (m shl 8) or m
-                                } else {
-                                    // 2) Apply tone curve on luminance while preserving color ratios, plus YCbCr chroma shift & RGB warmth
-                                    val mappedL = tLut[l2.toInt()].toFloat()
-                                    val lRatio = if (l2 > 1f) mappedL / l2 else 1f
-                                    r *= lRatio; g *= lRatio; b *= lRatio
+                                    val l2 = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 255f)
+                                    if (fx.mono) {
+                                        val m = tLut[l2.toInt()]
+                                        px[base + x] = (0xFF shl 24) or (m shl 16) or (m shl 8) or m
+                                    } else {
+                                        val mappedL = tLut[l2.toInt()].toFloat()
+                                        val lRatio = if (l2 > 1f) mappedL / l2 else 1f
+                                        r *= lRatio; g *= lRatio; b *= lRatio
 
-                                    val s = fx.sat + (fx.satSkin - fx.sat) * sk
-                                    r = mappedL + (r - mappedL) * s
-                                    g = mappedL + (g - mappedL) * s
-                                    b = mappedL + (b - mappedL) * s
+                                        val s = fx.sat + (fx.satSkin - fx.sat) * sk
+                                        r = mappedL + (r - mappedL) * s
+                                        g = mappedL + (g - mappedL) * s
+                                        b = mappedL + (b - mappedL) * s
 
-                                    // Apply RGB warmth / cool tint + chroma shift matching the YUV video pipeline
-                                    r = r * fx.gainR + fx.shiftCr * 1.35f
-                                    g = g * fx.gainG - fx.shiftCb * 0.32f - fx.shiftCr * 0.65f
-                                    b = b * fx.gainB + fx.shiftCb * 1.72f
+                                        r = r * fx.gainR + fx.shiftCr * 1.35f
+                                        g = g * fx.gainG - fx.shiftCb * 0.32f - fx.shiftCr * 0.65f
+                                        b = b * fx.gainB + fx.shiftCb * 1.72f
 
-                                    if (sk > 0f) {
-                                        val br = 1f + 0.03f * sk
-                                        r *= (1f + 0.012f * sk) * br; g *= br; b *= (1f - 0.018f * sk) * br
+                                        if (sk > 0f) {
+                                            val br = 1f + 0.03f * sk
+                                            r *= (1f + 0.012f * sk) * br; g *= br; b *= (1f - 0.018f * sk) * br
+                                        }
+
+                                        val ri = r.toInt().coerceIn(0, 255)
+                                        val gi = g.toInt().coerceIn(0, 255)
+                                        val bi = b.toInt().coerceIn(0, 255)
+                                        px[base + x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
                                     }
-
-                                    val ri = r.toInt().coerceIn(0, 255)
-                                    val gi = g.toInt().coerceIn(0, 255)
-                                    val bi = b.toInt().coerceIn(0, 255)
-                                    px[base + x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
                                 }
                             }
+                            full.setPixels(px, 0, w, 0, y0, w, n)
+                            true
                         }
-                        full.setPixels(px, 0, w, 0, y0, w, n)
-                        true
                     }
-                }
-                pool.invokeAll(tasks).forEach { it.get() }
-            } finally { pool.shutdown() }
+                    pool.invokeAll(tasks).forEach { it.get() }
+                } finally { pool.shutdown() }
+            }
 
-            FileOutputStream(dst).use { full.compress(Bitmap.CompressFormat.JPEG, 96, it) }
-            full.recycle(); bmp = null
+            // Apply 0.5x Ultra-Wide / Perspective Warp to the JPEG in portrait orientation if active
+            var outBmp: Bitmap = full
+            var clearExifOrientation = false
+            if (perspective.isActive) {
+                val rotDeg = when (exifOrient) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+                val portraitBmp = if (rotDeg != 0) {
+                    val m = android.graphics.Matrix().apply { postRotate(rotDeg.toFloat()) }
+                    Bitmap.createBitmap(full, 0, 0, full.width, full.height, m, true).also {
+                        if (it != full) { full.recycle(); bmp = it }
+                    }
+                } else full
+                val warped = PerspectiveEngine.warpPortraitBitmap(portraitBmp, perspective)
+                if (warped != portraitBmp) {
+                    portraitBmp.recycle()
+                    bmp = warped
+                }
+                outBmp = warped
+                clearExifOrientation = rotDeg != 0
+            }
+
+            FileOutputStream(dst).use { outBmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+            outBmp.recycle(); bmp = null
             copyExif(src, dst)
+            if (clearExifOrientation) {
+                try {
+                    val exOut = ExifInterface(dst.path)
+                    exOut.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                    exOut.saveAttributes()
+                } catch (_: Exception) {}
+            }
             return true
         } catch (e: Throwable) {
             return false

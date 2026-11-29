@@ -7,7 +7,7 @@
     <androidx.camera.view.PreviewView android:id="@+id/preview"
         android:layout_width="match_parent" android:layout_height="match_parent" />
 
-    <!-- 2) Real-Time Non-Freezing Live Effect Viewfinder Overlay -->
+    <!-- 2) Real-Time Non-Freezing Live Effect + 0.5x Perspective Viewfinder Overlay -->
     <ImageView android:id="@+id/effectPreviewLayer"
         android:layout_width="match_parent" android:layout_height="match_parent"
         android:scaleType="centerCrop" android:visibility="gone" />
@@ -47,11 +47,11 @@
         android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold"
         android:background="@drawable/liquid_glass_pill" android:paddingHorizontal="11dp" android:paddingVertical="3dp" />
 
-    <!-- 5) iOS 26 Top Bar: Left "JPEG 13" Liquid Glass Pill | Right Dual-Icon (Flash + 6-Dot Menu) Liquid Glass Pill -->
+    <!-- 5) iOS 26 Top Bar: Left "HEIC 24" Liquid Glass Pill | Right Dual-Icon (Flash + 6-Dot Menu) Liquid Glass Pill -->
     <FrameLayout android:id="@+id/topBar" android:layout_width="match_parent" android:layout_height="56dp"
         android:layout_gravity="top" android:layout_marginTop="6dp" android:paddingHorizontal="16dp">
 
-        <!-- Top-Left Format & Megapixel Pill (e.g. "JPEG 13" / "HEIC 24" look from iOS 26 screenshot 1) -->
+        <!-- Top-Left Format & Megapixel Pill (e.g. "HEIC 24" / "JPEG MAX" look from iOS 26 screenshot 1) -->
         <LinearLayout android:id="@+id/btnFormatPill"
             android:layout_width="wrap_content" android:layout_height="34dp"
             android:layout_gravity="center_vertical|start"
@@ -60,12 +60,12 @@
             android:paddingHorizontal="13dp">
             <TextView android:id="@+id/txtFormatMain"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="JPEG" android:textColor="#FFFFFF"
+                android:text="HEIC" android:textColor="#FFFFFF"
                 android:textSize="11.5sp" android:textStyle="bold" android:letterSpacing="0.04" />
             <TextView android:id="@+id/txtFormatSub"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:layout_marginStart="2dp" android:layout_marginTop="2dp"
-                android:text="13" android:textColor="#B8FFFFFF"
+                android:text="24" android:textColor="#B8FFFFFF"
                 android:textSize="8.5sp" android:textStyle="bold" />
         </LinearLayout>
 
@@ -86,13 +86,16 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- 6) iOS 26 Floating Zoom Toggles (NO background bar behind them! Only individual translucent circles) -->
+    <!-- 6) iOS 26 Floating Zoom Toggles: .5 | 1x | 2 | 4 (Exact 4-circle layout from iOS 26 screenshot 1!) -->
     <LinearLayout android:id="@+id/zoomRow" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:id="@+id/z05" android:layout_width="29dp" android:layout_height="29dp" android:gravity="center"
+            android:text=".5" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="11sp"
+            android:background="@drawable/zoom_inactive_ios26"/>
         <TextView android:id="@+id/z1" android:layout_width="37dp" android:layout_height="37dp" android:gravity="center"
-            android:text="1x" android:textColor="#FFD60A" android:textStyle="bold" android:textSize="12sp"
-            android:background="@drawable/zoom_active_ios26"/>
+            android:layout_marginStart="10dp" android:text="1x" android:textColor="#FFD60A" android:textStyle="bold"
+            android:textSize="12sp" android:background="@drawable/zoom_active_ios26"/>
         <TextView android:id="@+id/z2" android:layout_width="29dp" android:layout_height="29dp" android:gravity="center"
             android:layout_marginStart="10dp" android:text="2" android:textColor="#FFFFFF" android:textStyle="bold"
             android:textSize="11sp" android:background="@drawable/zoom_inactive_ios26"/>
@@ -117,7 +120,7 @@
         <FrameLayout android:layout_width="match_parent" android:layout_height="48dp"
             android:paddingHorizontal="24dp">
 
-            <!-- Round Gallery Thumbnail (iOS 26 made this circular!) -->
+            <!-- Round Gallery Thumbnail -->
             <FrameLayout android:id="@+id/thumbContainer"
                 android:layout_width="44dp" android:layout_height="44dp"
                 android:layout_gravity="center_vertical|start"
@@ -157,7 +160,7 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- 8) iOS 26 Liquid Glass Pop-Out Card Menu (exact 3x2 grid from screenshot 2: FLASH, LIVE, TIMER / EXPOSURE, STYLES, ASPECT) -->
+    <!-- 8) iOS 26 Liquid Glass Pop-Out Card Menu (3x2 grid + Styles sub-panel + 0.5x Perspective sub-panel) -->
     <LinearLayout android:id="@+id/ios26MenuCard"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:layout_gravity="bottom"
@@ -175,14 +178,14 @@
             <!-- Row 1: FLASH | LIVE | TIMER -->
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="horizontal" android:baselineAligned="false"
-                android:layout_marginBottom="20dp">
+                android:layout_marginBottom="18dp">
 
                 <!-- FLASH -->
                 <LinearLayout android:id="@+id/menuBtnFlash"
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleFlash"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:id="@+id/menuIconFlash"
                             android:layout_width="28dp" android:layout_height="28dp"
@@ -200,7 +203,7 @@
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleLive"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:id="@+id/menuIconLive"
                             android:layout_width="32dp" android:layout_height="32dp"
@@ -218,7 +221,7 @@
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleTimer"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:id="@+id/menuIconTimer"
                             android:layout_width="28dp" android:layout_height="28dp"
@@ -234,14 +237,15 @@
 
             <!-- Row 2: EXPOSURE | STYLES | ASPECT -->
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:orientation="horizontal" android:baselineAligned="false">
+                android:orientation="horizontal" android:baselineAligned="false"
+                android:layout_marginBottom="16dp">
 
                 <!-- EXPOSURE -->
                 <LinearLayout android:id="@+id/menuBtnExposure"
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleExposure"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:id="@+id/menuIconExposure"
                             android:layout_width="28dp" android:layout_height="28dp"
@@ -259,7 +263,7 @@
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleStyles"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:id="@+id/menuIconStyles"
                             android:layout_width="30dp" android:layout_height="30dp"
@@ -277,7 +281,7 @@
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:gravity="center" android:orientation="vertical">
                     <FrameLayout android:id="@+id/menuCircleAspect"
-                        android:layout_width="64dp" android:layout_height="64dp"
+                        android:layout_width="62dp" android:layout_height="62dp"
                         android:background="@drawable/liquid_glass_circle">
                         <ImageView android:layout_width="32dp" android:layout_height="32dp"
                             android:layout_gravity="center" android:src="@drawable/ic_aspect_brackets_ios26" />
@@ -293,9 +297,22 @@
                         android:letterSpacing="0.1" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- Quick Bottom Capsule Button inside Liquid Glass Menu: 0.5x PERSPECTIVE WARP -->
+            <LinearLayout android:id="@+id/menuBtnPerspective"
+                android:layout_width="match_parent" android:layout_height="40dp"
+                android:background="@drawable/liquid_glass_pill"
+                android:gravity="center" android:orientation="horizontal"
+                android:paddingHorizontal="16dp">
+                <TextView android:id="@+id/menuTxtPerspective"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="0.5x PERSPECTIVE · OFF"
+                    android:textColor="#FFFFFF" android:textSize="11.5sp"
+                    android:textStyle="bold" android:letterSpacing="0.08" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Sub-panel inside the Liquid Glass Card: Styles & Effects Carousel (opens when STYLES is tapped) -->
+        <!-- Sub-panel 1 inside Liquid Glass Card: Styles & Effects Carousel -->
         <LinearLayout android:id="@+id/effectsPanel"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:orientation="vertical" android:gravity="center_horizontal"
@@ -329,6 +346,81 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:gravity="center_vertical" android:orientation="horizontal" />
             </HorizontalScrollView>
+        </LinearLayout>
+
+        <!-- Sub-panel 2 inside Liquid Glass Card: 0.5x Ultra-Wide & Keystone Perspective Sliders -->
+        <LinearLayout android:id="@+id/perspectivePanel"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingTop="4dp" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal"
+                android:paddingHorizontal="4dp" android:paddingBottom="12dp">
+                <TextView android:id="@+id/btnPerspBack"
+                    android:layout_width="wrap_content" android:layout_height="28dp"
+                    android:gravity="center" android:paddingHorizontal="10dp"
+                    android:background="@drawable/liquid_glass_pill"
+                    android:text="‹ MENU" android:textColor="#FFFFFF"
+                    android:textSize="10.5sp" android:textStyle="bold" />
+                <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="0.5x PERSPECTIVE" android:textColor="#FFD60A"
+                    android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.08" />
+                <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+                <TextView android:id="@+id/btnPerspReset"
+                    android:layout_width="wrap_content" android:layout_height="28dp"
+                    android:gravity="center" android:paddingHorizontal="10dp"
+                    android:background="@drawable/liquid_glass_pill"
+                    android:text="RESET" android:textColor="#FFD60A"
+                    android:textSize="10.5sp" android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Slider 1: 0.5x Ultra-Wide Stretch (0..100%) -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal" android:paddingVertical="4dp">
+                <TextView android:layout_width="86dp" android:layout_height="wrap_content"
+                    android:text="0.5x WIDE" android:textColor="#E6FFFFFF"
+                    android:textSize="10.5sp" android:textStyle="bold" />
+                <SeekBar android:id="@+id/seekWide05"
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:max="100" android:progress="0"
+                    android:progressTint="#FFD60A" android:thumbTint="#FFFFFF" />
+                <TextView android:id="@+id/valWide05"
+                    android:layout_width="40dp" android:layout_height="wrap_content"
+                    android:gravity="end" android:text="0%"
+                    android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Slider 2: Vertical Perspective Lengthening (-100..+100) -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal" android:paddingVertical="4dp">
+                <TextView android:layout_width="86dp" android:layout_height="wrap_content"
+                    android:text="VERTICAL" android:textColor="#E6FFFFFF"
+                    android:textSize="10.5sp" android:textStyle="bold" />
+                <SeekBar android:id="@+id/seekVertPersp"
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:max="200" android:progress="100"
+                    android:progressTint="#FFD60A" android:thumbTint="#FFFFFF" />
+                <TextView android:id="@+id/valVertPersp"
+                    android:layout_width="40dp" android:layout_height="wrap_content"
+                    android:gravity="end" android:text="0"
+                    android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Slider 3: Horizontal Perspective Tilt (-100..+100) -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center_vertical" android:orientation="horizontal" android:paddingVertical="4dp">
+                <TextView android:layout_width="86dp" android:layout_height="wrap_content"
+                    android:text="HORIZONTAL" android:textColor="#E6FFFFFF"
+                    android:textSize="10.5sp" android:textStyle="bold" />
+                <SeekBar android:id="@+id/seekHorizPersp"
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:max="200" android:progress="100"
+                    android:progressTint="#FFD60A" android:thumbTint="#FFFFFF" />
+                <TextView android:id="@+id/valHorizPersp"
+                    android:layout_width="40dp" android:layout_height="wrap_content"
+                    android:gravity="end" android:text="0"
+                    android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

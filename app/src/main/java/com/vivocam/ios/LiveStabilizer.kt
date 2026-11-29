@@ -69,7 +69,14 @@ object LiveStabilizer {
      * Stabilizes `rawFrames` in-place (zero duplicate frame list in RAM) and precomputes lightweight
      * per-block optical flow vectors (only ~2 KB per frame) ready for on-the-fly 60fps streaming encode.
      */
-    fun prepareStabilized60FpsStream(rawFrames: MutableList<Frame>, w: Int, h: Int): Prepared60FpsStream {
+    fun prepareStabilized60FpsStream(
+        rawFrames: MutableList<Frame>,
+        w: Int,
+        h: Int,
+        rotation: Int = 90,
+        isFrontCamera: Boolean = false,
+        perspective: PerspectiveConfig = PerspectiveConfig.NONE
+    ): Prepared60FpsStream {
         val n = rawFrames.size
         val blockSize = 16
         val bw = maxOf(1, w / blockSize)
@@ -155,11 +162,38 @@ object LiveStabilizer {
 
         val pool = Executors.newFixedThreadPool(2)
         try {
-            // Step 4: In-place parallel sub-pixel bilinear warp (replaces rawFrames[idx] one by one to keep memory flat)
+            // Precompute perspective warp coordinate displacement table if 0.5x / Perspective is active
+            val perspDx: FloatArray?
+            val perspDy: FloatArray?
+            if (perspective.isActive) {
+                val pdx = FloatArray(w * h)
+                val pdy = FloatArray(w * h)
+                val invW = 2f / (w - 1).coerceAtLeast(1)
+                val invH = 2f / (h - 1).coerceAtLeast(1)
+                val halfW = (w - 1) * 0.5f
+                val halfH = (h - 1) * 0.5f
+                for (y in 0 until h) {
+                    val uny = y * invH - 1f
+                    val row = y * w
+                    for (x in 0 until w) {
+                        val unx = x * invW - 1f
+                        val (sxNorm, syNorm) = PerspectiveEngine.mapSensorNormalized(unx, uny, rotation, isFrontCamera, perspective)
+                        pdx[row + x] = (sxNorm + 1f) * halfW - x
+                        pdy[row + x] = (syNorm + 1f) * halfH - y
+                    }
+                }
+                perspDx = pdx
+                perspDy = pdy
+            } else {
+                perspDx = null
+                perspDy = null
+            }
+
+            // Step 4: In-place parallel sub-pixel bilinear warp (combines EIS stabilization + 0.5x Perspective Warp in one pass!)
             val warpTasks = (0 until n).map { idx ->
                 Callable {
                     val f = rawFrames[idx]
-                    val warped = warpAndCropSubPixelI420(f.data, w, h, corrX[idx], corrY[idx])
+                    val warped = warpAndCropSubPixelI420(f.data, w, h, corrX[idx], corrY[idx], perspDx, pdy = perspDy)
                     rawFrames[idx] = Frame(normTs[idx], warped, f.luma)
                 }
             }
@@ -279,21 +313,115 @@ object LiveStabilizer {
         return sad
     }
 
-    private fun warpAndCropSubPixelI420(src: ByteArray, w: Int, h: Int, shiftX: Float, shiftY: Float): ByteArray {
+    private fun warpAndCropSubPixelI420(
+        src: ByteArray,
+        w: Int,
+        h: Int,
+        shiftX: Float,
+        shiftY: Float,
+        perspDx: FloatArray? = null,
+        pdy: FloatArray? = null
+    ): ByteArray {
         val out = ByteArray(w * h * 3 / 2)
         val scale = 1f - 2f * CROP_MARGIN
         val originX = w * CROP_MARGIN - shiftX
         val originY = h * CROP_MARGIN - shiftY
 
-        warpPlaneBilinear(src, 0, out, 0, w, h, originX, originY, scale)
+        if (perspDx == null || pdy == null) {
+            warpPlaneBilinear(src, 0, out, 0, w, h, originX, originY, scale)
+            val cw = w / 2
+            val ch = h / 2
+            val ySize = w * h
+            val uvSize = cw * ch
+            warpPlaneBilinear(src, ySize, out, ySize, cw, ch, originX * 0.5f, originY * 0.5f, scale)
+            warpPlaneBilinear(src, ySize + uvSize, out, ySize + uvSize, cw, ch, originX * 0.5f, originY * 0.5f, scale)
+        } else {
+            warpYuvWithPerspectiveBilinear(src, out, w, h, originX, originY, scale, perspDx, pdy)
+        }
+        return out
+    }
 
+    private fun warpYuvWithPerspectiveBilinear(
+        src: ByteArray,
+        dst: ByteArray,
+        w: Int,
+        h: Int,
+        originX: Float,
+        originY: Float,
+        scale: Float,
+        perspDx: FloatArray,
+        perspDy: FloatArray
+    ) {
+        val maxX = (w - 2).toFloat()
+        val maxY = (h - 2).toFloat()
+        // Y plane
+        for (y in 0 until h) {
+            val baseSy = originY + y * scale
+            val dstRow = y * w
+            for (x in 0 until w) {
+                val idx = dstRow + x
+                val sx = (originX + x * scale + perspDx[idx] * scale).coerceIn(0f, maxX)
+                val sy = (baseSy + perspDy[idx] * scale).coerceIn(0f, maxY)
+                val xi = sx.toInt()
+                val yi = sy.toInt()
+                val xf = ((sx - xi) * 256f).toInt()
+                val yf = ((sy - yi) * 256f).toInt()
+                val xfInv = 256 - xf
+                val yfInv = 256 - yf
+                val r0 = yi * w + xi
+                val r1 = r0 + w
+                val v00 = src[r0].toInt() and 0xFF
+                val v01 = src[r0 + 1].toInt() and 0xFF
+                val v10 = src[r1].toInt() and 0xFF
+                val v11 = src[r1 + 1].toInt() and 0xFF
+                val top = v00 * xfInv + v01 * xf
+                val bot = v10 * xfInv + v11 * xf
+                dst[idx] = ((top * yfInv + bot * yf + 32768) shr 16).toByte()
+            }
+        }
+        // U & V planes
         val cw = w / 2
         val ch = h / 2
         val ySize = w * h
         val uvSize = cw * ch
-        warpPlaneBilinear(src, ySize, out, ySize, cw, ch, originX * 0.5f, originY * 0.5f, scale)
-        warpPlaneBilinear(src, ySize + uvSize, out, ySize + uvSize, cw, ch, originX * 0.5f, originY * 0.5f, scale)
-        return out
+        val uOff = ySize
+        val vOff = ySize + uvSize
+        val cMaxX = (cw - 2).toFloat()
+        val cMaxY = (ch - 2).toFloat()
+        val cOriginX = originX * 0.5f
+        val cOriginY = originY * 0.5f
+        for (cy in 0 until ch) {
+            val y2 = (cy * 2).coerceAtMost(h - 1)
+            val baseCy = cOriginY + cy * scale
+            val dstRow = cy * cw
+            val fullRow = y2 * w
+            for (cx in 0 until cw) {
+                val x2 = (cx * 2).coerceAtMost(w - 1)
+                val pIdx = fullRow + x2
+                val sx = (cOriginX + cx * scale + perspDx[pIdx] * 0.5f * scale).coerceIn(0f, cMaxX)
+                val sy = (baseCy + perspDy[pIdx] * 0.5f * scale).coerceIn(0f, cMaxY)
+                val xi = sx.toInt()
+                val yi = sy.toInt()
+                val xf = ((sx - xi) * 256f).toInt()
+                val yf = ((sy - yi) * 256f).toInt()
+                val xfInv = 256 - xf
+                val yfInv = 256 - yf
+
+                // U
+                val u0 = uOff + yi * cw + xi
+                val u1 = u0 + cw
+                val ut = (src[u0].toInt() and 0xFF) * xfInv + (src[u0 + 1].toInt() and 0xFF) * xf
+                val ub = (src[u1].toInt() and 0xFF) * xfInv + (src[u1 + 1].toInt() and 0xFF) * xf
+                dst[uOff + dstRow + cx] = ((ut * yfInv + ub * yf + 32768) shr 16).toByte()
+
+                // V
+                val v0 = vOff + yi * cw + xi
+                val v1 = v0 + cw
+                val vt = (src[v0].toInt() and 0xFF) * xfInv + (src[v0 + 1].toInt() and 0xFF) * xf
+                val vb = (src[v1].toInt() and 0xFF) * xfInv + (src[v1 + 1].toInt() and 0xFF) * xf
+                dst[vOff + dstRow + cx] = ((vt * yfInv + vb * yf + 32768) shr 16).toByte()
+            }
+        }
     }
 
     private fun warpPlaneBilinear(

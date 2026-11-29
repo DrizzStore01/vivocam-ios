@@ -40,7 +40,8 @@ object LivePreviewFilter {
         srcH: Int,
         rotation: Int,
         isFrontCamera: Boolean,
-        fx: IosEffect
+        fx: IosEffect,
+        perspective: PerspectiveConfig = PerspectiveConfig.NONE
     ): Bitmap? {
         val ySize = srcW * srcH
         val uvSize = (srcW / 2) * (srcH / 2)
@@ -90,13 +91,20 @@ object LivePreviewFilter {
         }
 
         val rawBmp = Bitmap.createBitmap(px, outW, outH, Bitmap.Config.ARGB_8888)
-        if (rotation == 0 && !isFrontCamera) return rawBmp
-        val m = Matrix().apply {
-            if (rotation != 0) postRotate(rotation.toFloat())
-            if (isFrontCamera) postScale(-1f, 1f)
+        val oriented = if (rotation == 0 && !isFrontCamera) {
+            rawBmp
+        } else {
+            val m = Matrix().apply {
+                if (rotation != 0) postRotate(rotation.toFloat())
+                if (isFrontCamera) postScale(-1f, 1f)
+            }
+            val rotated = Bitmap.createBitmap(rawBmp, 0, 0, outW, outH, m, true)
+            if (rotated != rawBmp) rawBmp.recycle()
+            rotated
         }
-        val rotated = Bitmap.createBitmap(rawBmp, 0, 0, outW, outH, m, true)
-        if (rotated != rawBmp) rawBmp.recycle()
-        return rotated
+        if (!perspective.isActive) return oriented
+        val warped = PerspectiveEngine.warpPortraitBitmap(oriented, perspective)
+        if (warped != oriented) oriented.recycle()
+        return warped
     }
 }

@@ -32,6 +32,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -78,6 +79,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var ios26MenuCard: LinearLayout
     private lateinit var menuGridContainer: LinearLayout
     private lateinit var effectsPanel: LinearLayout
+    private lateinit var perspectivePanel: LinearLayout
     private lateinit var effectsContainer: LinearLayout
     private lateinit var effectTitleTxt: TextView
     private lateinit var effectSubTxt: TextView
@@ -98,9 +100,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var menuCircleAspect: FrameLayout
     private lateinit var menuIconAspectTxt: TextView
     private lateinit var menuTxtAspect: TextView
+    private lateinit var menuBtnPerspective: LinearLayout
+    private lateinit var menuTxtPerspective: TextView
+
+    // 0.5x Perspective Sliders
+    private lateinit var seekWide05: SeekBar
+    private lateinit var valWide05: TextView
+    private lateinit var seekVertPersp: SeekBar
+    private lateinit var valVertPersp: TextView
+    private lateinit var seekHorizPersp: SeekBar
+    private lateinit var valHorizPersp: TextView
 
     private val effectCardViews = ArrayList<LinearLayout>()
     private val effectThumbViews = ArrayList<ImageView>()
+    private lateinit var z05Btn: TextView
     private val zooms by lazy { listOf(findViewById<TextView>(R.id.z1), findViewById<TextView>(R.id.z2), findViewById<TextView>(R.id.z3)) }
     private val zoomTargets = listOf(1f, 2f, 4f)
 
@@ -113,10 +126,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var gridOn = true
     private var timerSeconds = 0 // 0, 3, or 10
     private var aspectMode = 0   // 0 -> 4:3, 1 -> 16:9, 2 -> 1:1
-    private var isHeicLabel = true // toggles display badge "HEIC 24" / "JPEG 13" like iOS 26 top-left pill
+    private var isHeicLabel = true
     private var menuOpen = false
-    private var stylesSubOpen = false
+    private var subPanelMode = 0 // 0 = grid, 1 = styles, 2 = perspective
     private var currentEffect: IosEffect = IosEffect.STANDARD
+    @Volatile private var currentPerspective: PerspectiveConfig = PerspectiveConfig.NONE
+    private var is05xModeActive = false
     private var lastSavedUri: Uri? = null
 
     private val live = LiveBuffer()
@@ -189,10 +204,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         txtFormatSub = findViewById(R.id.txtFormatSub)
         tabVideo = findViewById(R.id.tabVideo)
         tabPhoto = findViewById(R.id.tabPhoto)
+        z05Btn = findViewById(R.id.z05)
 
         ios26MenuCard = findViewById(R.id.ios26MenuCard)
         menuGridContainer = findViewById(R.id.menuGridContainer)
         effectsPanel = findViewById(R.id.effectsPanel)
+        perspectivePanel = findViewById(R.id.perspectivePanel)
         effectsContainer = findViewById(R.id.effectsContainer)
         effectTitleTxt = findViewById(R.id.effectTitleTxt)
         effectSubTxt = findViewById(R.id.effectSubTxt)
@@ -213,8 +230,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         menuCircleAspect = findViewById(R.id.menuCircleAspect)
         menuIconAspectTxt = findViewById(R.id.menuIconAspectTxt)
         menuTxtAspect = findViewById(R.id.menuTxtAspect)
+        menuBtnPerspective = findViewById(R.id.menuBtnPerspective)
+        menuTxtPerspective = findViewById(R.id.menuTxtPerspective)
 
-        // Full-screen preview feed with iOS 26 translucent top/bottom scrims
+        seekWide05 = findViewById(R.id.seekWide05)
+        valWide05 = findViewById(R.id.valWide05)
+        seekVertPersp = findViewById(R.id.seekVertPersp)
+        valVertPersp = findViewById(R.id.valVertPersp)
+        seekHorizPersp = findViewById(R.id.seekHorizPersp)
+        valHorizPersp = findViewById(R.id.valHorizPersp)
+
         preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         preview.scaleType = PreviewView.ScaleType.FILL_CENTER
         thumb.outlineProvider = circleOutline
@@ -222,6 +247,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         applyAspectViewportLayout()
         buildEffectsCarousel()
+        setupPerspectiveSliders()
         updateEffectLayerVisibility()
         updateFormatPillText()
 
@@ -237,22 +263,48 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }.start()
         }
 
-        // Top-left format pill ("HEIC 24" / "JPEG MAX")
         btnFormatPill.setOnClickListener {
             isHeicLabel = !isHeicLabel
             btnFormatPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             updateFormatPillText()
         }
 
-        // Top-right Flash & 6-dot menu buttons
         btnFlash.setOnClickListener { cycleFlash() }
-        btnMenuDots.setOnClickListener { toggleIos26Menu(openStylesDirectly = false) }
-
-        // Bottom two-tab pill ("VIDEO" | "PHOTO"): tapping PHOTO opens the iOS 26 pop-out menu just like on iPhone!
-        tabPhoto.setOnClickListener { toggleIos26Menu(openStylesDirectly = false) }
+        btnMenuDots.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
+        tabPhoto.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
         tabVideo.setOnClickListener {
             tabVideo.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             toast("Fokus mode PHOTO aktif (fitur Video menyusul)")
+        }
+
+        // 0.5x Ultra-Wide Perspective Zoom Toggle button (.5)
+        z05Btn.setOnClickListener {
+            z05Btn.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (!is05xModeActive) {
+                // Activate 0.5x Ultra-Wide Perspective preset & smooth zoom to widest 1.0x hardware focal length
+                is05xModeActive = true
+                if (!currentPerspective.isActive) {
+                    applyPerspectiveConfigToSliders(PerspectiveConfig.PRESET_05X)
+                }
+                smoothZoom(1f, keep05xActive = true)
+                toast("0.5x Ultra-Wide Perspective aktif (Tap .5x lagi untuk atur slider)")
+            } else {
+                // Tap .5x again while already in 0.5x mode -> open the Perspective Sliders panel!
+                openIos26Menu(targetSubPanel = 2)
+            }
+        }
+
+        // 1x, 2x, 4x zoom buttons
+        zooms.forEachIndexed { i, v ->
+            v.setOnClickListener {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (is05xModeActive) {
+                    // Switching from .5x back to 1x/2x/4x turns off the 0.5x preset (unless user manually locked sliders)
+                    is05xModeActive = false
+                    applyPerspectiveConfigToSliders(PerspectiveConfig.NONE)
+                }
+                smoothZoom(zoomTargets[i], keep05xActive = false)
+            }
         }
 
         // 6 buttons inside the iOS 26 Liquid Glass Pop-Out Card Menu
@@ -280,7 +332,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         findViewById<View>(R.id.menuBtnStyles).setOnClickListener {
             menuCircleStyles.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            showStylesSubPanel(true)
+            switchMenuSubPanel(1)
         }
         findViewById<View>(R.id.menuBtnAspect).setOnClickListener {
             aspectMode = (aspectMode + 1) % 3
@@ -288,12 +340,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             applyAspectViewportLayout()
             updateToggles()
         }
+        menuBtnPerspective.setOnClickListener {
+            menuBtnPerspective.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (!currentPerspective.isActive) {
+                is05xModeActive = true
+                applyPerspectiveConfigToSliders(PerspectiveConfig.PRESET_05X)
+                smoothZoom(1f, keep05xActive = true)
+            }
+            switchMenuSubPanel(2)
+        }
         findViewById<View>(R.id.btnBackToGrid).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            showStylesSubPanel(false)
+            switchMenuSubPanel(0)
+        }
+        findViewById<View>(R.id.btnPerspBack).setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            switchMenuSubPanel(0)
+        }
+        findViewById<View>(R.id.btnPerspReset).setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            is05xModeActive = false
+            applyPerspectiveConfigToSliders(PerspectiveConfig.NONE)
+            updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
         }
 
-        zooms.forEachIndexed { i, v -> v.setOnClickListener { smoothZoom(zoomTargets[i]) } }
         updateToggles()
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -333,17 +403,51 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         else requestPermissions(perms, 1)
     }
 
-    /**
-     * Positions the active aspect ratio frame (4:3, 16:9, or 1:1) and adjusts the translucent iOS 26
-     * top and bottom see-through scrims + floating zoom toggles to match screenshot 1.
-     */
+    private fun setupPerspectiveSliders() {
+        val listener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val w05 = (seekWide05.progress / 100f).coerceIn(0f, 1f)
+                val vert = ((seekVertPersp.progress - 100) / 100f).coerceIn(-1f, 1f)
+                val horiz = ((seekHorizPersp.progress - 100) / 100f).coerceIn(-1f, 1f)
+                valWide05.text = "${seekWide05.progress}%"
+                valVertPersp.text = String.format(Locale.US, "%+d", seekVertPersp.progress - 100)
+                valHorizPersp.text = String.format(Locale.US, "%+d", seekHorizPersp.progress - 100)
+                currentPerspective = PerspectiveConfig(w05, vert, horiz)
+                if (fromUser) {
+                    is05xModeActive = currentPerspective.isActive
+                    updateEffectLayerVisibility()
+                    updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
+                    updateToggles()
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+        seekWide05.setOnSeekBarChangeListener(listener)
+        seekVertPersp.setOnSeekBarChangeListener(listener)
+        seekHorizPersp.setOnSeekBarChangeListener(listener)
+    }
+
+    private fun applyPerspectiveConfigToSliders(cfg: PerspectiveConfig) {
+        currentPerspective = cfg
+        seekWide05.progress = (cfg.wide05 * 100f).toInt().coerceIn(0, 100)
+        seekVertPersp.progress = (cfg.vert * 100f + 100f).toInt().coerceIn(0, 200)
+        seekHorizPersp.progress = (cfg.horiz * 100f + 100f).toInt().coerceIn(0, 200)
+        valWide05.text = "${seekWide05.progress}%"
+        valVertPersp.text = String.format(Locale.US, "%+d", seekVertPersp.progress - 100)
+        valHorizPersp.text = String.format(Locale.US, "%+d", seekHorizPersp.progress - 100)
+        updateEffectLayerVisibility()
+        updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
+        updateToggles()
+    }
+
     private fun applyAspectViewportLayout() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val frameH = when (aspectMode) {
-            1 -> screenH // 16:9 full vertical
-            2 -> screenW // 1:1 square
-            else -> screenW * 4 / 3 // 4:3 standard iPhone photo
+            1 -> screenH
+            2 -> screenW
+            else -> screenW * 4 / 3
         }
         val topBarH = when (aspectMode) {
             1 -> dp(0f).toInt()
@@ -358,7 +462,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         overlayView.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
         flashOverlay.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
 
-        // Place floating zoom toggles just above the bottom edge of the 4:3 viewfinder (like screenshot 1)
         val zoomBottomY = (topBarH + (screenW * 4 / 3) - dp(48f).toInt()).coerceIn(dp(200f).toInt(), screenH - dp(190f).toInt())
         (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY
         (liveBadge.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
@@ -404,23 +507,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    /**
-     * Toggle the iOS 26 Liquid Glass Pop-Out Card Menu (screenshot 2).
-     */
-    private fun toggleIos26Menu(openStylesDirectly: Boolean) {
+    private fun toggleIos26Menu(targetSubPanel: Int) {
         if (menuOpen) {
             closeIos26Menu()
         } else {
-            openIos26Menu(openStylesDirectly)
+            openIos26Menu(targetSubPanel)
         }
     }
 
-    private fun openIos26Menu(openStylesDirectly: Boolean) {
+    private fun openIos26Menu(targetSubPanel: Int) {
         menuOpen = true
-        stylesSubOpen = openStylesDirectly
         btnMenuDots.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        menuGridContainer.visibility = if (openStylesDirectly) View.GONE else View.VISIBLE
-        effectsPanel.visibility = if (openStylesDirectly) View.VISIBLE else View.GONE
+        switchMenuSubPanel(targetSubPanel, animate = false)
 
         ios26MenuCard.visibility = View.VISIBLE
         ios26MenuCard.alpha = 0f
@@ -437,7 +535,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun closeIos26Menu() {
         if (!menuOpen) return
         menuOpen = false
-        stylesSubOpen = false
+        subPanelMode = 0
         ios26MenuCard.animate()
             .alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(dp(40f))
             .setDuration(180).setInterpolator(DecelerateInterpolator())
@@ -446,24 +544,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateToggles()
     }
 
-    private fun showStylesSubPanel(show: Boolean) {
-        stylesSubOpen = show
-        if (show) {
-            menuGridContainer.visibility = View.GONE
-            effectsPanel.visibility = View.VISIBLE
-            effectsPanel.alpha = 0f
-            effectsPanel.animate().alpha(1f).setDuration(180).start()
-        } else {
-            effectsPanel.visibility = View.GONE
-            menuGridContainer.visibility = View.VISIBLE
-            menuGridContainer.alpha = 0f
-            menuGridContainer.animate().alpha(1f).setDuration(180).start()
+    private fun switchMenuSubPanel(mode: Int, animate: Boolean = true) {
+        subPanelMode = mode
+        menuGridContainer.visibility = if (mode == 0) View.VISIBLE else View.GONE
+        effectsPanel.visibility = if (mode == 1) View.VISIBLE else View.GONE
+        perspectivePanel.visibility = if (mode == 2) View.VISIBLE else View.GONE
+        if (animate) {
+            val activeView = when (mode) {
+                1 -> effectsPanel
+                2 -> perspectivePanel
+                else -> menuGridContainer
+            }
+            activeView.alpha = 0f
+            activeView.animate().alpha(1f).setDuration(170).start()
         }
     }
 
-    /**
-     * Builds the iPhone Photographic Styles & Filters strip inside the Liquid Glass card.
-     */
     private fun buildEffectsCarousel() {
         effectsContainer.removeAllViews()
         effectCardViews.clear()
@@ -526,7 +622,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateEffectLayerVisibility() {
-        if (currentEffect == IosEffect.ORIGINAL) {
+        val needsLiveRender = currentEffect != IosEffect.ORIGINAL || currentPerspective.isActive
+        if (!needsLiveRender) {
             effectPreviewLayer.visibility = View.GONE
         } else {
             effectPreviewLayer.visibility = View.VISIBLE
@@ -550,18 +647,20 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private fun onRealtimeEffectFrame(frame: Frame, w: Int, h: Int, rot: Int) {
         val fx = currentEffect
-        val trayOpen = menuOpen && stylesSubOpen
-        if (fx == IosEffect.ORIGINAL && !trayOpen) return
+        val persp = currentPerspective
+        val trayOpen = menuOpen && subPanelMode == 1
+        val needsLiveRender = fx != IosEffect.ORIGINAL || persp.isActive
+        if (!needsLiveRender && !trayOpen) return
         if (previewFxBusy) return
         previewFxBusy = true
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         previewFxExec.execute {
             try {
-                if (fx != IosEffect.ORIGINAL) {
-                    val bmp = LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, fx)
+                if (needsLiveRender) {
+                    val bmp = LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, fx, persp)
                     if (bmp != null) {
                         runOnUiThread {
-                            if (currentEffect != IosEffect.ORIGINAL) {
+                            if (currentEffect != IosEffect.ORIGINAL || currentPerspective.isActive) {
                                 effectPreviewLayer.setImageBitmap(bmp)
                                 if (effectPreviewLayer.visibility != View.VISIBLE) {
                                     effectPreviewLayer.visibility = View.VISIBLE
@@ -575,7 +674,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     lastThumbUpdateMs = nowMs
                     val all = IosEffect.values()
                     val thumbs = Array<Bitmap?>(all.size) { idx ->
-                        LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, all[idx])
+                        LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, all[idx], PerspectiveConfig.NONE)
                     }
                     runOnUiThread {
                         thumbs.forEachIndexed { idx, b ->
@@ -626,7 +725,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val yellow = 0xFFFFD60A.toInt()
         val white = 0xFFFFFFFF.toInt()
 
-        // Top-right flash icon & Menu card FLASH circle
         val flashRes = when (flashMode) {
             ImageCapture.FLASH_MODE_AUTO -> R.drawable.ic_flash_auto
             ImageCapture.FLASH_MODE_ON -> R.drawable.ic_flash_on
@@ -645,37 +743,39 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         menuTxtFlash.setTextColor(if (flashActive) yellow else white)
 
-        // Menu card LIVE circle
         menuIconLive.setColorFilter(if (liveOn) yellow else white)
         menuCircleLive.setBackgroundResource(if (liveOn) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtLive.text = if (liveOn) "LIVE" else "LIVE OFF"
         menuTxtLive.setTextColor(if (liveOn) yellow else white)
 
-        // Menu card TIMER circle
         val timerActive = timerSeconds > 0
         menuIconTimer.setColorFilter(if (timerActive) yellow else white)
         menuCircleTimer.setBackgroundResource(if (timerActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtTimer.text = if (timerActive) "TIMER ${timerSeconds}S" else "TIMER"
         menuTxtTimer.setTextColor(if (timerActive) yellow else white)
 
-        // Menu card EXPOSURE circle
         val evChanged = evIndex != 0
         menuCircleExposure.setBackgroundResource(if (evChanged) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtExposure.setTextColor(if (evChanged) yellow else white)
 
-        // Menu card STYLES circle
         val fxActive = currentEffect != IosEffect.ORIGINAL
         menuCircleStyles.setBackgroundResource(if (fxActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtStyles.text = if (fxActive) currentEffect.title.uppercase(Locale.US) else "STYLES"
         menuTxtStyles.setTextColor(if (fxActive) yellow else white)
 
-        // Menu card ASPECT circle
         val aspectStr = when (aspectMode) { 1 -> "16:9"; 2 -> "1:1"; else -> "4:3" }
         menuIconAspectTxt.text = aspectStr
         menuCircleAspect.setBackgroundResource(if (aspectMode != 0) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtAspect.text = "ASPECT"
 
-        // Top-right 6-dot menu icon tint
+        val perspActive = currentPerspective.isActive
+        menuTxtPerspective.text = if (perspActive) {
+            "0.5x PERSPECTIVE · WIDE ${(currentPerspective.wide05 * 100).toInt()}%  V ${String.format(Locale.US, "%+d", (currentPerspective.vert * 100).toInt())}"
+        } else {
+            "0.5x PERSPECTIVE · TAP TO ADJUST"
+        }
+        menuTxtPerspective.setTextColor(if (perspActive) yellow else white)
+
         btnMenuDots.setColorFilter(if (menuOpen) yellow else white)
     }
 
@@ -755,13 +855,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateZoomUi(r)
     }
 
-    private fun smoothZoom(target: Float) {
+    private fun smoothZoom(target: Float, keep05xActive: Boolean = false) {
         val c = camera ?: return
         val st = c.cameraInfo.zoomState.value ?: return
         val to = target.coerceIn(st.minZoomRatio, st.maxZoomRatio)
         val from = st.zoomRatio
         zoomAnim?.cancel()
-        if (abs(to - from) < 0.01f) return
+        if (abs(to - from) < 0.01f) {
+            updateZoomUi(to)
+            return
+        }
         zoomAnim = ValueAnimator.ofFloat(ln(from), ln(to)).apply {
             duration = 420
             interpolator = DecelerateInterpolator(1.6f)
@@ -775,14 +878,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateZoomUi(r: Float) {
-        val active = zoomTargets.indices.minByOrNull { abs(zoomTargets[it] - r) } ?: 0
+        val yellow = 0xFFFFD60A.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val show05Selected = is05xModeActive && currentPerspective.isActive && r <= 1.15f
+
+        // Update .5x button
+        z05Btn.text = if (show05Selected) ".5x" else ".5"
+        z05Btn.setTextColor(if (show05Selected) yellow else white)
+        z05Btn.setBackgroundResource(if (show05Selected) R.drawable.zoom_active_ios26 else R.drawable.zoom_inactive_ios26)
+        val z05Size = if (show05Selected) dp(37f).toInt() else dp(29f).toInt()
+        z05Btn.layoutParams = (z05Btn.layoutParams as LinearLayout.LayoutParams).apply { width = z05Size; height = z05Size }
+
+        // Update 1x, 2x, 4x buttons
+        val active = if (show05Selected) -1 else (zoomTargets.indices.minByOrNull { abs(zoomTargets[it] - r) } ?: 0)
         zooms.forEachIndexed { i, v ->
             val on = i == active
             v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else zoomTargets[i].toInt().toString()
-            v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+            v.setTextColor(if (on) yellow else white)
             v.setBackgroundResource(if (on) R.drawable.zoom_active_ios26 else R.drawable.zoom_inactive_ios26)
-            val s = if (on) 1.05f else 0.94f
-            if (abs(v.scaleX - s) > 0.01f) v.animate().scaleX(s).scaleY(s).setDuration(150).start()
+            val sz = if (on) dp(37f).toInt() else dp(29f).toInt()
+            v.layoutParams = (v.layoutParams as LinearLayout.LayoutParams).apply { width = sz; height = sz }
         }
     }
 
@@ -1051,6 +1166,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         synchronized(shot) { if (!shot.ready) return }
         val photo = shot.photo ?: return
         val chosenEffect = currentEffect
+        val chosenPersp = currentPerspective
+        val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         procExec.execute {
             val temps = ArrayList<File>()
             try {
@@ -1061,7 +1178,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 shot.frames = null
                 if (shot.withLive && frames != null && frames.size >= 6) {
                     val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
-                    mappedOffUs = LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, chosenEffect, shot.offUs)
+                    mappedOffUs = LiveEncoder.encode(
+                        frames, shot.w, shot.h, shot.rot, mp4,
+                        chosenEffect, shot.offUs, isFront, chosenPersp
+                    )
                     frames.clear()
                     if (mappedOffUs >= 0L && mp4.exists()) {
                         mp4Bytes = mp4.readBytes()
@@ -1069,9 +1189,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
 
                 var jpegFile = photo
-                if (chosenEffect != IosEffect.ORIGINAL) {
+                if (chosenEffect != IosEffect.ORIGINAL || chosenPersp.isActive) {
                     val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
-                    if (Tone.apply(photo, toned, chosenEffect)) jpegFile = toned
+                    if (Tone.apply(photo, toned, chosenEffect, chosenPersp)) jpegFile = toned
                 }
                 var jpeg = jpegFile.readBytes()
                 var isLive = false
