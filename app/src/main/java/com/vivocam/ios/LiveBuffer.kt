@@ -33,7 +33,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
 
     @Synchronized fun onFrame(img: ImageProxy) {
         val now = System.nanoTime()
-        if (now - lastTs < 26_000_000L) { checkDone(now); return }
+        if (now - lastTs < 15_000_000L) { checkDone(now); return }
         lastTs = now
         width = img.width; height = img.height; rotation = img.imageInfo.rotationDegrees
         val data = toI420(img)

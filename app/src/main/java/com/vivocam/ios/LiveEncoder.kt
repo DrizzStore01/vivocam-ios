@@ -14,17 +14,21 @@ object LiveEncoder {
         var muxer: MediaMuxer? = null
         var started = false
         try {
-            // 1) Apply iPhone tone on the raw 30fps frames first (2x faster than grading after 60fps doubling)
+            // 1) Apply iPhone tone on the raw frames first
             if (applyTone) {
                 val clipLuma = rawFrames.sumOf { it.luma } / rawFrames.size
                 Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma)
             }
-            // 2) Run In-App EIS Video Stabilizer + 60 FPS Motion Interpolation Engine
+            // Capture the original clip duration fraction of the presentation timestamp
+            val rawDurationUs = ((rawFrames.last().ts - rawFrames.first().ts) / 1000L).coerceAtLeast(1L)
+            val presRatio = (rawPresentationUs.toFloat() / rawDurationUs.toFloat()).coerceIn(0f, 1f)
+
+            // 2) Run Gimbal-Lock EIS + Per-Block Optical Flow True 60.0 FPS Time-Grid Engine
             val frames = LiveStabilizer.stabilizeAndInterpolate60Fps(rawFrames, w, h)
 
             val fmt = MediaFormat.createVideoFormat("video/avc", w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 14_000_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 15_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 60)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -34,33 +38,15 @@ object LiveEncoder {
             muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer.setOrientationHint(rotation)
 
-            // Build smooth 60fps monotonic timestamps (~16,667 us per frame)
-            val rawBaseTs = frames[0].ts
-            val targetPhotoRawUs = rawPresentationUs
-            val ptsListUs = LongArray(frames.size)
-            var accUs = 0L
-            var mappedPresentationUs = 0L
-            var bestDiff = Long.MAX_VALUE
-            for (i in frames.indices) {
-                if (i > 0) {
-                    val rawDtUs = (frames[i].ts - frames[i - 1].ts) / 1000L
-                    // At 60fps, nominal step is ~16,667us; clamp any ISP pause so playback is locked at silky 60fps
-                    val stepUs = rawDtUs.coerceIn(13_000L, 22_000L)
-                    accUs += stepUs
-                }
-                ptsListUs[i] = accUs
-                val rawUsFromStart = (frames[i].ts - rawBaseTs) / 1000L
-                val diff = kotlin.math.abs(rawUsFromStart - targetPhotoRawUs)
-                if (diff < bestDiff) {
-                    bestDiff = diff
-                    mappedPresentationUs = accUs
-                }
-            }
+            // Exact 60.0 FPS timestamps (16,667 us step) from LiveStabilizer
+            val t0 = frames[0].ts
+            val ptsListUs = LongArray(frames.size) { i -> (frames[i].ts - t0) / 1000L }
+            val mappedPresentationUs = (ptsListUs.last() * presRatio).toLong()
 
             val info = MediaCodec.BufferInfo()
             var idx = 0; var inDone = false; var outDone = false; var track = -1
             var guard = 0
-            while (!outDone && guard++ < 40000) {
+            while (!outDone && guard++ < 45000) {
                 if (!inDone) {
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {

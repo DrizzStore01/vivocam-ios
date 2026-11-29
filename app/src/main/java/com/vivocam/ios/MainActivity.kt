@@ -25,6 +25,10 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import android.hardware.camera2.CaptureRequest
+import android.util.Range
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -186,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         f.addListener({ provider = f.get(); bind() }, ContextCompat.getMainExecutor(this))
     }
 
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun bind() {
         val p = provider ?: return
         p.unbindAll()
@@ -207,12 +212,15 @@ class MainActivity : AppCompatActivity() {
         imageCapture = ic
         try {
             if (liveOn) {
-                val an = ImageAnalysis.Builder()
+                val anBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
                         .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
+                Camera2Interop.Extender(anBuilder)
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+                val an = anBuilder.build()
                 an.setAnalyzer(analysisExec) { img -> try { live.onFrame(img) } finally { img.close() } }
                 try {
                     camera = p.bindToLifecycle(this, selector, pv, ic, an)
