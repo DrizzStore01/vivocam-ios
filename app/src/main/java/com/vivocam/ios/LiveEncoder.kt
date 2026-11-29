@@ -8,40 +8,54 @@ import android.media.MediaMuxer
 import java.io.File
 
 object LiveEncoder {
-    fun encode(rawFrames: List<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true, rawPresentationUs: Long = 0L): Long {
+    fun encode(rawFrames: MutableList<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true, rawPresentationUs: Long = 0L): Long {
         if (rawFrames.size < 6) return -1L
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var started = false
         try {
-            // 1) Apply iPhone tone on the raw frames first
+            // 1) Apply iPhone tone in-place on the raw frames first
             if (applyTone) {
                 val clipLuma = rawFrames.sumOf { it.luma } / rawFrames.size
                 Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma)
             }
-            // Capture the original clip duration fraction of the presentation timestamp
             val rawDurationUs = ((rawFrames.last().ts - rawFrames.first().ts) / 1000L).coerceAtLeast(1L)
             val presRatio = (rawPresentationUs.toFloat() / rawDurationUs.toFloat()).coerceIn(0f, 1f)
 
-            // 2) Run Gimbal-Lock EIS + Per-Block Optical Flow True 60.0 FPS Time-Grid Engine
-            val frames = LiveStabilizer.stabilizeAndInterpolate60Fps(rawFrames, w, h)
+            // 2) Prepare in-place stabilized stream + lightweight optical flow vectors (Zero-OOM streaming)
+            val stream = LiveStabilizer.prepareStabilized60FpsStream(rawFrames, w, h)
+            val totalFrames = stream.totalOutFrames
 
-            val fmt = MediaFormat.createVideoFormat("video/avc", w, h).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 15_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
+            // Configure MediaCodec for 60fps with fallback to 30fps flag if MediaTek hardware level cap is strict
             codec = MediaCodec.createEncoderByType("video/avc")
-            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val configured = try {
+                val fmt60 = MediaFormat.createVideoFormat("video/avc", w, h).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                codec.configure(fmt60, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                true
+            } catch (_: Throwable) {
+                try { codec.reset() } catch (_: Throwable) {}
+                val fmtCompat = MediaFormat.createVideoFormat("video/avc", w, h).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                codec.configure(fmtCompat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                true
+            }
+            if (!configured) return -1L
+
             codec.start()
             muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer.setOrientationHint(rotation)
 
-            // Exact 60.0 FPS timestamps (16,667 us step) from LiveStabilizer
-            val t0 = frames[0].ts
-            val ptsListUs = LongArray(frames.size) { i -> (frames[i].ts - t0) / 1000L }
-            val mappedPresentationUs = (ptsListUs.last() * presRatio).toLong()
+            val lastPtsUs = stream.timestampUsAt(totalFrames - 1)
+            val mappedPresentationUs = (lastPtsUs * presRatio).toLong()
 
             val info = MediaCodec.BufferInfo()
             var idx = 0; var inDone = false; var outDone = false; var track = -1
@@ -50,10 +64,11 @@ object LiveEncoder {
                 if (!inDone) {
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {
-                        if (idx < frames.size) {
-                            val f = frames[idx]
-                            fill(codec.getInputImage(i)!!, f.data, w, h)
-                            codec.queueInputBuffer(i, 0, w * h * 3 / 2, ptsListUs[idx], 0)
+                        if (idx < totalFrames) {
+                            val frameBytes = stream.getFrameBytesAt(idx)
+                            val ptsUs = stream.timestampUsAt(idx)
+                            fill(codec.getInputImage(i)!!, frameBytes, w, h)
+                            codec.queueInputBuffer(i, 0, w * h * 3 / 2, ptsUs, 0)
                             idx++
                         } else {
                             codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -79,13 +94,13 @@ object LiveEncoder {
                 }
             }
             return if (started && outDone) mappedPresentationUs else -1L
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             return -1L
         } finally {
-            try { codec?.stop() } catch (_: Exception) {}
-            try { codec?.release() } catch (_: Exception) {}
-            try { if (started) muxer?.stop() } catch (_: Exception) {}
-            try { muxer?.release() } catch (_: Exception) {}
+            try { codec?.stop() } catch (_: Throwable) {}
+            try { codec?.release() } catch (_: Throwable) {}
+            try { if (started) muxer?.stop() } catch (_: Throwable) {}
+            try { muxer?.release() } catch (_: Throwable) {}
         }
     }
 

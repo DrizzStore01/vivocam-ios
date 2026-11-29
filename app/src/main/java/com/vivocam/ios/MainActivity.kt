@@ -25,10 +25,6 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import android.hardware.camera2.CaptureRequest
-import android.util.Range
-import androidx.camera.camera2.interop.Camera2Interop
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -190,7 +186,6 @@ class MainActivity : AppCompatActivity() {
         f.addListener({ provider = f.get(); bind() }, ContextCompat.getMainExecutor(this))
     }
 
-    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun bind() {
         val p = provider ?: return
         p.unbindAll()
@@ -212,15 +207,12 @@ class MainActivity : AppCompatActivity() {
         imageCapture = ic
         try {
             if (liveOn) {
-                val anBuilder = ImageAnalysis.Builder()
+                val an = ImageAnalysis.Builder()
                     .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
                         .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                Camera2Interop.Extender(anBuilder)
-                    .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
-                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
-                val an = anBuilder.build()
+                    .build()
                 an.setAnalyzer(analysisExec) { img -> try { live.onFrame(img) } finally { img.close() } }
                 try {
                     camera = p.bindToLifecycle(this, selector, pv, ic, an)
@@ -524,6 +516,22 @@ class MainActivity : AppCompatActivity() {
             val temps = ArrayList<File>()
             try {
                 temps.add(photo)
+                // 1) Encode the 60fps stabilized Live Photo video FIRST and immediately free all video frame buffers
+                //    before allocating the 13MP Bitmap in Tone.apply(), preventing any OutOfMemoryError crash on 3GB RAM.
+                var mp4Bytes: ByteArray? = null
+                var mappedOffUs = 0L
+                val frames = shot.frames?.toMutableList()
+                shot.frames = null
+                if (shot.withLive && frames != null && frames.size >= 6) {
+                    val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
+                    mappedOffUs = LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, useTone, shot.offUs)
+                    frames.clear()
+                    if (mappedOffUs >= 0L && mp4.exists()) {
+                        mp4Bytes = mp4.readBytes()
+                    }
+                }
+
+                // 2) Now that video frames are freed from RAM, apply full-res iPhone Tone to the JPEG photo
                 var jpegFile = photo
                 if (useTone) {
                     val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
@@ -531,16 +539,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 var jpeg = jpegFile.readBytes()
                 var isLive = false
-                val frames = shot.frames
-                if (shot.withLive && frames != null && frames.size >= 6) {
-                    val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
-                    val mappedOffUs = LiveEncoder.encode(frames, shot.w, shot.h, shot.rot, mp4, useTone, shot.offUs)
-                    if (mappedOffUs >= 0L) {
-                        jpeg = MotionPhoto.build(jpeg, mp4.readBytes(), mappedOffUs)
-                        isLive = true
-                    }
+                if (mp4Bytes != null) {
+                    jpeg = MotionPhoto.build(jpeg, mp4Bytes, mappedOffUs)
+                    isLive = true
                 }
-                shot.frames = null
                 val uri = save(jpeg, isLive)
                 runOnUiThread {
                     if (uri != null) showThumb(uri) else toast("Gagal menyimpan")
