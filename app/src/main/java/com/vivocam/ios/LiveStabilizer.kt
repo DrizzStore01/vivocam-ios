@@ -189,8 +189,11 @@ object LiveStabilizer {
         val normTs = LongArray(n)
         normTs[0] = rawFrames[0].ts
         for (i in 1 until n) {
-            val rawDt = rawFrames[i].ts - rawFrames[i - 1].ts
-            val cleanDt = rawDt.coerceIn(25_000_000L, 45_000_000L)
+            // Use the real sensor timestamps so playback speed matches real time even when the camera
+            // only delivers 15-20 fps (old 25..45ms clamp squeezed slow frames => video looked 2x fast).
+            // Only long ISP stalls (e.g. while taking the high-res JPEG) are compressed.
+            val sensorDt = rawFrames[i].sensorTs - rawFrames[i - 1].sensorTs
+            val cleanDt = if (sensorDt > 0L) sensorDt.coerceIn(10_000_000L, 90_000_000L) else 33_000_000L
             normTs[i] = normTs[i - 1] + cleanDt
         }
 
@@ -223,7 +226,7 @@ object LiveStabilizer {
             val tStart = rawFrames.first().ts
             val tEnd = rawFrames.last().ts
             val totalDurationNs = (tEnd - tStart).coerceAtLeast(TARGET_STEP_NS)
-            val numOutFrames = ((totalDurationNs / TARGET_STEP_NS).toInt() + 1).coerceIn(2, 240)
+            val numOutFrames = ((totalDurationNs / TARGET_STEP_NS).toInt() + 1).coerceIn(2, 300)
 
             return Prepared60FpsStream(
                 rawFrames, w, h, blockSize, bw, bh,

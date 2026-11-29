@@ -2,7 +2,8 @@ package com.vivocam.ios
 
 import androidx.camera.core.ImageProxy
 
-class Frame(val ts: Long, val data: ByteArray, val luma: Int)
+/** ts = arrival clock (System.nanoTime) used for session logic; sensorTs = true sensor capture time used for real playback speed. */
+class Frame(val ts: Long, val data: ByteArray, val luma: Int, val sensorTs: Long = ts)
 
 /**
  * 30fps ring buffer of preview frames (I420).
@@ -43,7 +44,8 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         while (i < ylen) { sum += (data[i].toInt() and 0xFF); n++; i += 43 }
         val luma = if (n > 0) (sum / n).toInt() else 128
         avgLuma = luma
-        val f = Frame(now, data, luma)
+        val sTs = img.imageInfo.timestamp
+        val f = Frame(now, data, luma, if (sTs > 0L) sTs else now)
         latestFrame = f
         val s = session
         if (s != null) {
