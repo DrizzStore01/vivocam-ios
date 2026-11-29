@@ -13,6 +13,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
     var height = 0; private set
     var rotation = 0; private set
     @Volatile var avgLuma = 128; private set
+    @Volatile var latestFrame: Frame? = null; private set
 
     private val ring = ArrayDeque<Frame>()
     private var lastTs = 0L
@@ -43,6 +44,7 @@ class LiveBuffer(private val preNs: Long = 1_500_000_000L) {
         val luma = if (n > 0) (sum / n).toInt() else 128
         avgLuma = luma
         val f = Frame(now, data, luma)
+        latestFrame = f
         val s = session
         if (s != null) {
             s.frames.add(f)

@@ -2,7 +2,6 @@ package com.vivocam.ios
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ColorMatrix
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
@@ -11,10 +10,8 @@ import java.util.concurrent.Executors
 import kotlin.math.pow
 
 /**
- * iPhone Photographic Styles + iOS Camera Effects Engine:
- *  - Real-time GPU ColorMatrix for zero-lag Live Preview on PreviewView
- *  - Full-resolution 13MP Smart-HDR local tone mapping + skin-aware color grading for JPEG photos
- *  - Fast LUT + chroma grading for 60fps I420 Live Photo video clips
+ * iPhone Photographic Styles + iOS Camera Filters Engine.
+ * Unified color science between Live Preview, 13MP JPEG Photo, and 60fps I420 Live Photo Video.
  */
 enum class IosEffect(
     val title: String,
@@ -28,91 +25,102 @@ enum class IosEffect(
     val contrast: Float,
     val midGamma: Float,
     val shadowLift: Float,
-    val warmR: Float,
-    val warmG: Float,
-    val warmB: Float,
+    val gainR: Float,
+    val gainG: Float,
+    val gainB: Float,
+    val shiftCb: Float,
+    val shiftCr: Float,
     val mono: Boolean = false
 ) {
     STANDARD(
         title = "Standard",
         subtitle = "TONE 0 · WARMTH 0",
         badgeColor = 0xFFFFD60A.toInt(),
-        sat = 1.14f, satSkin = 0.98f,
+        sat = 1.15f, satSkin = 0.99f,
         shadowK = 0.30f, hiK = 0.10f, clarity = 0.20f,
         contrast = 0.32f, midGamma = 0.93f, shadowLift = 0.012f,
-        warmR = 1.022f, warmG = 1.00f, warmB = 0.975f
+        gainR = 1.022f, gainG = 1.00f, gainB = 0.975f,
+        shiftCb = -2.2f, shiftCr = 2.4f
     ),
     RICH_CONTRAST(
         title = "Rich Contrast",
         subtitle = "TONE -50 · WARMTH 0",
         badgeColor = 0xFFFF9F0A.toInt(),
-        sat = 1.18f, satSkin = 1.00f,
-        shadowK = 0.14f, hiK = 0.14f, clarity = 0.28f,
-        contrast = 0.52f, midGamma = 1.03f, shadowLift = 0.004f,
-        warmR = 1.020f, warmG = 1.00f, warmB = 0.978f
+        sat = 1.22f, satSkin = 1.02f,
+        shadowK = 0.06f, hiK = 0.16f, clarity = 0.30f,
+        contrast = 0.62f, midGamma = 1.08f, shadowLift = 0.0f,
+        gainR = 1.025f, gainG = 0.995f, gainB = 0.970f,
+        shiftCb = -2.0f, shiftCr = 2.5f
     ),
     VIBRANT(
         title = "Vibrant",
         subtitle = "TONE +35 · WARMTH 0",
         badgeColor = 0xFF30D158.toInt(),
-        sat = 1.32f, satSkin = 1.03f,
-        shadowK = 0.36f, hiK = 0.11f, clarity = 0.24f,
-        contrast = 0.36f, midGamma = 0.89f, shadowLift = 0.016f,
-        warmR = 1.025f, warmG = 1.005f, warmB = 0.972f
+        sat = 1.42f, satSkin = 1.06f,
+        shadowK = 0.38f, hiK = 0.10f, clarity = 0.25f,
+        contrast = 0.38f, midGamma = 0.87f, shadowLift = 0.018f,
+        gainR = 1.030f, gainG = 1.008f, gainB = 0.968f,
+        shiftCb = -2.8f, shiftCr = 3.2f
     ),
     WARM(
         title = "Warm",
         subtitle = "TONE 0 · WARMTH +50",
         badgeColor = 0xFFFF9F0A.toInt(),
-        sat = 1.16f, satSkin = 1.01f,
+        sat = 1.20f, satSkin = 1.04f,
         shadowK = 0.30f, hiK = 0.10f, clarity = 0.20f,
-        contrast = 0.33f, midGamma = 0.92f, shadowLift = 0.014f,
-        warmR = 1.068f, warmG = 1.012f, warmB = 0.915f
+        contrast = 0.34f, midGamma = 0.92f, shadowLift = 0.015f,
+        gainR = 1.095f, gainG = 1.018f, gainB = 0.885f,
+        shiftCb = -10.5f, shiftCr = 9.5f
     ),
     COOL(
         title = "Cool",
         subtitle = "TONE 0 · WARMTH -50",
         badgeColor = 0xFF64D2FF.toInt(),
-        sat = 1.12f, satSkin = 0.97f,
+        sat = 1.15f, satSkin = 0.96f,
         shadowK = 0.28f, hiK = 0.10f, clarity = 0.20f,
-        contrast = 0.33f, midGamma = 0.93f, shadowLift = 0.012f,
-        warmR = 0.955f, warmG = 1.005f, warmB = 1.065f
+        contrast = 0.34f, midGamma = 0.92f, shadowLift = 0.012f,
+        gainR = 0.915f, gainG = 1.005f, gainB = 1.105f,
+        shiftCb = 10.5f, shiftCr = -8.5f
     ),
     VIVID(
         title = "Vivid",
         subtitle = "FILTER · VIVID",
         badgeColor = 0xFFFFD60A.toInt(),
-        sat = 1.38f, satSkin = 1.04f,
-        shadowK = 0.38f, hiK = 0.14f, clarity = 0.26f,
-        contrast = 0.42f, midGamma = 0.90f, shadowLift = 0.015f,
-        warmR = 1.030f, warmG = 1.00f, warmB = 0.970f
+        sat = 1.48f, satSkin = 1.08f,
+        shadowK = 0.40f, hiK = 0.14f, clarity = 0.28f,
+        contrast = 0.46f, midGamma = 0.88f, shadowLift = 0.016f,
+        gainR = 1.038f, gainG = 1.005f, gainB = 0.962f,
+        shiftCb = -3.2f, shiftCr = 3.8f
     ),
     VIVID_WARM(
         title = "Vivid Warm",
         subtitle = "FILTER · VIVID WARM",
         badgeColor = 0xFFFF9F0A.toInt(),
-        sat = 1.36f, satSkin = 1.04f,
-        shadowK = 0.36f, hiK = 0.12f, clarity = 0.24f,
-        contrast = 0.40f, midGamma = 0.90f, shadowLift = 0.018f,
-        warmR = 1.080f, warmG = 1.015f, warmB = 0.900f
+        sat = 1.46f, satSkin = 1.08f,
+        shadowK = 0.38f, hiK = 0.12f, clarity = 0.26f,
+        contrast = 0.44f, midGamma = 0.88f, shadowLift = 0.018f,
+        gainR = 1.115f, gainG = 1.022f, gainB = 0.865f,
+        shiftCb = -12.0f, shiftCr = 11.0f
     ),
     DRAMATIC(
         title = "Dramatic",
         subtitle = "FILTER · DRAMATIC",
         badgeColor = 0xFFBF5AF2.toInt(),
-        sat = 0.88f, satSkin = 0.90f,
-        shadowK = 0.10f, hiK = 0.18f, clarity = 0.32f,
-        contrast = 0.58f, midGamma = 1.06f, shadowLift = 0.028f,
-        warmR = 0.985f, warmG = 0.995f, warmB = 1.020f
+        sat = 0.78f, satSkin = 0.84f,
+        shadowK = 0.04f, hiK = 0.22f, clarity = 0.36f,
+        contrast = 0.64f, midGamma = 1.10f, shadowLift = 0.036f,
+        gainR = 0.965f, gainG = 0.990f, gainB = 1.045f,
+        shiftCb = 4.2f, shiftCr = -3.2f
     ),
     MONO(
         title = "Mono",
         subtitle = "FILTER · B&W MONO",
         badgeColor = 0xFFE5E5EA.toInt(),
         sat = 0f, satSkin = 0f,
-        shadowK = 0.22f, hiK = 0.14f, clarity = 0.30f,
-        contrast = 0.48f, midGamma = 0.96f, shadowLift = 0.010f,
-        warmR = 1.0f, warmG = 1.0f, warmB = 1.0f,
+        shadowK = 0.18f, hiK = 0.15f, clarity = 0.34f,
+        contrast = 0.54f, midGamma = 0.98f, shadowLift = 0.010f,
+        gainR = 1.0f, gainG = 1.0f, gainB = 1.0f,
+        shiftCb = 0f, shiftCr = 0f,
         mono = true
     ),
     ORIGINAL(
@@ -122,43 +130,22 @@ enum class IosEffect(
         sat = 1.0f, satSkin = 1.0f,
         shadowK = 0f, hiK = 0f, clarity = 0f,
         contrast = 0f, midGamma = 1.0f, shadowLift = 0f,
-        warmR = 1.0f, warmG = 1.0f, warmB = 1.0f
+        gainR = 1.0f, gainG = 1.0f, gainB = 1.0f,
+        shiftCb = 0f, shiftCr = 0f
     );
-
-    /** Builds a fast GPU ColorMatrix to preview this effect in real time on PreviewView. */
-    fun toPreviewColorMatrix(): ColorMatrix {
-        if (this == ORIGINAL) return ColorMatrix()
-        val cm = ColorMatrix()
-        cm.setSaturation(if (mono) 0f else sat)
-
-        // Contrast + brightness shift around midpoint
-        val c = 1f + contrast * 0.42f
-        val lift = shadowLift * 255f + (1f - midGamma) * 28f
-        val t = (1f - c) * 128f + lift
-        val scaleMat = ColorMatrix(
-            floatArrayOf(
-                c * warmR, 0f, 0f, 0f, t,
-                0f, c * warmG, 0f, 0f, t,
-                0f, 0f, c * warmB, 0f, t,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        cm.postConcat(scaleMat)
-        return cm
-    }
 }
 
 object Tone {
-    private fun curve(x0: Float, fx: IosEffect): Float {
+    private fun toneCurve(x0: Float, fx: IosEffect): Float {
         val x = x0.coerceIn(0f, 1f)
         val a = x.pow(fx.midGamma)
-        val s = a * a * (3 - 2 * a)
+        val s = a * a * (3f - 2f * a)
         val b = a + fx.contrast * (s - a)
         return (fx.shadowLift + b * (1f - fx.shadowLift)).coerceIn(0f, 1f)
     }
 
-    private fun lut(mul: Float, fx: IosEffect) = IntArray(256) {
-        (curve(it / 255f * mul, fx) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    private fun buildToneLut(fx: IosEffect) = IntArray(256) {
+        (toneCurve(it / 255f, fx) * 255f + 0.5f).toInt().coerceIn(0, 255)
     }
 
     private fun boxBlur(g: FloatArray, w: Int, h: Int): FloatArray {
@@ -174,10 +161,18 @@ object Tone {
         return o
     }
 
+    /**
+     * Applies the exact chosen iPhone Photographic Style / Filter to the full-res JPEG photo.
+     * Uses identical YCbCr chroma shift + saturation + tone curve as the Live Photo video engine
+     * and includes OOM-safe memory recovery so it never silently fails on 3GB RAM.
+     */
     fun apply(src: File, dst: File, fx: IosEffect = IosEffect.STANDARD): Boolean {
         if (fx == IosEffect.ORIGINAL) return false
         var bmp: Bitmap? = null
         try {
+            // Free any lingering heap from video encoding before allocating full-res 13MP Bitmap
+            Runtime.getRuntime().gc()
+
             val small = BitmapFactory.decodeFile(src.path, BitmapFactory.Options().apply { inSampleSize = 32 }) ?: return false
             val gw = small.width; val gh = small.height
             val sp = IntArray(gw * gh)
@@ -188,8 +183,16 @@ object Tone {
             }
             grid = boxBlur(boxBlur(grid, gw, gh), gw, gh)
 
-            val opts = BitmapFactory.Options().apply { inMutable = true; inPreferredConfig = Bitmap.Config.ARGB_8888 }
-            val full = BitmapFactory.decodeFile(src.path, opts) ?: return false
+            // Decode full resolution mutable bitmap; if 3GB heap is tight, fall back to inSampleSize=2 rather than failing
+            val full: Bitmap = try {
+                val opts = BitmapFactory.Options().apply { inMutable = true; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                BitmapFactory.decodeFile(src.path, opts)
+            } catch (_: OutOfMemoryError) {
+                Runtime.getRuntime().gc()
+                val opts2 = BitmapFactory.Options().apply { inMutable = true; inSampleSize = 2; inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                BitmapFactory.decodeFile(src.path, opts2)
+            } ?: return false
+
             bmp = full
             val w = full.width; val h = full.height
 
@@ -199,7 +202,7 @@ object Tone {
                 val i = minOf(g.toInt(), maxOf(gw - 2, 0))
                 xi[x] = i; xf[x] = g - i
             }
-            val lr = lut(fx.warmR, fx); val lg = lut(fx.warmG, fx); val lb = lut(fx.warmB, fx)
+            val tLut = buildToneLut(fx)
             val finalGrid = grid
 
             val pool = Executors.newFixedThreadPool(3)
@@ -233,26 +236,41 @@ object Tone {
                                 var sk = minOf(minOf((cb - 72f) / 8f, (130f - cb) / 8f), minOf((cr - 130f) / 8f, (176f - cr) / 8f))
                                 sk = if (l < 40f || fx.mono) 0f else sk.coerceIn(0f, 1f)
 
+                                // 1) Smart-HDR local shadow lift / highlight recovery / clarity
                                 var gain = 1f + fx.shadowK * (1f - bl / 140f).coerceIn(0f, 1f)
                                 if (bl > 170f) gain -= fx.hiK * (bl - 170f) / 85f
                                 val clar = fx.clarity * (1f - 0.65f * sk) * (l - bl)
                                 r = r * gain + clar; g = g * gain + clar; b = b * gain + clar
 
-                                val l2 = 0.299f * r + 0.587f * g + 0.114f * b
+                                val l2 = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 255f)
                                 if (fx.mono) {
-                                    val m = lr[l2.toInt().coerceIn(0, 255)]
+                                    val m = tLut[l2.toInt()]
                                     px[base + x] = (0xFF shl 24) or (m shl 16) or (m shl 8) or m
                                 } else {
+                                    // 2) Apply tone curve on luminance while preserving color ratios, plus YCbCr chroma shift & RGB warmth
+                                    val mappedL = tLut[l2.toInt()].toFloat()
+                                    val lRatio = if (l2 > 1f) mappedL / l2 else 1f
+                                    r *= lRatio; g *= lRatio; b *= lRatio
+
                                     val s = fx.sat + (fx.satSkin - fx.sat) * sk
-                                    r = l2 + (r - l2) * s; g = l2 + (g - l2) * s; b = l2 + (b - l2) * s
+                                    r = mappedL + (r - mappedL) * s
+                                    g = mappedL + (g - mappedL) * s
+                                    b = mappedL + (b - mappedL) * s
+
+                                    // Apply RGB warmth / cool tint + chroma shift matching the YUV video pipeline
+                                    r = r * fx.gainR + fx.shiftCr * 1.35f
+                                    g = g * fx.gainG - fx.shiftCb * 0.32f - fx.shiftCr * 0.65f
+                                    b = b * fx.gainB + fx.shiftCb * 1.72f
+
                                     if (sk > 0f) {
-                                        val br = 1f + 0.032f * sk
-                                        r *= (1f + 0.014f * sk) * br; g *= br; b *= (1f - 0.022f * sk) * br
+                                        val br = 1f + 0.03f * sk
+                                        r *= (1f + 0.012f * sk) * br; g *= br; b *= (1f - 0.018f * sk) * br
                                     }
+
                                     val ri = r.toInt().coerceIn(0, 255)
                                     val gi = g.toInt().coerceIn(0, 255)
                                     val bi = b.toInt().coerceIn(0, 255)
-                                    px[base + x] = (0xFF shl 24) or (lr[ri] shl 16) or (lg[gi] shl 8) or lb[bi]
+                                    px[base + x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
                                 }
                             }
                         }
@@ -308,10 +326,6 @@ object Tone {
             (lifted * 255f + 0.5f).toInt().coerceIn(0, 255)
         }
 
-        // Convert RGB warm multipliers into YUV (Cb, Cr) tint offsets
-        val warmShiftU = (fx.warmB - 1f) * 78f - (fx.warmR - 1f) * 28f
-        val warmShiftV = (fx.warmR - 1f) * 85f - (fx.warmB - 1f) * 24f
-
         for (f in frames) {
             val data = f.data
             if (data.size < ySize + uvSize * 2) continue
@@ -329,8 +343,8 @@ object Tone {
                     val dv = cr - 128f
                     val isSkin = cb in 75..128 && cr in 132..176
                     val sat = if (isSkin) fx.satSkin else fx.sat
-                    val wu = warmShiftU + if (isSkin) -1.2f else 0f
-                    val wv = warmShiftV + if (isSkin) 1.2f else 0f
+                    val wu = fx.shiftCb + if (isSkin) -1.0f else 0f
+                    val wv = fx.shiftCr + if (isSkin) 1.0f else 0f
                     val nu = (128f + du * sat + wu).toInt().coerceIn(0, 255)
                     val nv = (128f + dv * sat + wv).toInt().coerceIn(0, 255)
                     data[uOff + i] = nu.toByte()

@@ -12,7 +12,6 @@ import kotlin.math.sin
 /**
  * Draws authentic iPhone iOS 17/18 camera viewfinder overlays:
  *  - Rule-of-thirds 3x3 ultra-thin grid lines
- *  - Corner framing ticks
  *  - Center Gyro/Accelerometer Horizon Level bar (turns iOS Yellow #FFD60A when level within ±1.2°)
  *  - iOS Yellow Focus Square with 4 inner ticks + vertical Sun Exposure slider right beside the focus box
  */
@@ -42,28 +41,28 @@ class CameraOverlayView @JvmOverloads constructor(
     private val dp = resources.displayMetrics.density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x44FFFFFF
-        strokeWidth = 0.9f * dp
+        color = 0x40FFFFFF
+        strokeWidth = 0.8f * dp
         style = Paint.Style.STROKE
     }
     private val gridShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x28000000
-        strokeWidth = 1.6f * dp
+        color = 0x22000000
+        strokeWidth = 1.4f * dp
         style = Paint.Style.STROKE
     }
     private val levelWhitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99FFFFFF.toInt()
-        strokeWidth = 1.6f * dp
+        color = 0x88FFFFFF.toInt()
+        strokeWidth = 1.3f * dp
         strokeCap = Paint.Cap.ROUND
     }
     private val levelYellowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFD60A.toInt()
-        strokeWidth = 2.0f * dp
+        strokeWidth = 1.8f * dp
         strokeCap = Paint.Cap.ROUND
     }
     private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFD60A.toInt()
-        strokeWidth = 1.6f * dp
+        strokeWidth = 1.4f * dp
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -90,20 +89,18 @@ class CameraOverlayView @JvmOverloads constructor(
             }
         }
 
-        // 2) iOS Center Horizon Level Bar (visible when roll is within ±18°)
-        if (showLevel && abs(rollDeg) < 18f) {
+        // 2) iOS Center Horizon Level Bar (visible when roll is within ±15°)
+        if (showLevel && abs(rollDeg) < 15f) {
             val isLevel = abs(rollDeg) <= 1.15f
             val cx = w * 0.5f
             val cy = h * 0.5f
-            val outerHalf = 36f * dp
-            val innerGap = 18f * dp
+            val outerHalf = 34f * dp
+            val innerGap = 17f * dp
             val p = if (isLevel) levelYellowPaint else levelWhitePaint
 
             if (isLevel) {
-                // Single unified glowing yellow bar when perfectly level
                 canvas.drawLine(cx - outerHalf, cy, cx + outerHalf, cy, p)
             } else {
-                // Fixed outer ticks + rotating inner horizon line
                 canvas.drawLine(cx - outerHalf, cy, cx - innerGap, cy, levelWhitePaint)
                 canvas.drawLine(cx + innerGap, cy, cx + outerHalf, cy, levelWhitePaint)
                 canvas.save()
@@ -119,30 +116,26 @@ class CameraOverlayView @JvmOverloads constructor(
             focusPaint.alpha = a
             sunFillPaint.alpha = a
 
-            val boxHalf = 34f * dp * focusScale
+            val boxHalf = 36f * dp * focusScale
             val tickLen = 5.5f * dp * focusScale
             val left = focusX - boxHalf
             val top = focusY - boxHalf
             val right = focusX + boxHalf
             val bottom = focusY + boxHalf
 
-            // Square outline
             canvas.drawRect(left, top, right, bottom, focusPaint)
-            // 4 midpoint ticks inside the square (authentic iOS focus reticle)
             canvas.drawLine(focusX, top, focusX, top + tickLen, focusPaint)
             canvas.drawLine(focusX, bottom - tickLen, focusX, bottom, focusPaint)
             canvas.drawLine(left, focusY, left + tickLen, focusY, focusPaint)
             canvas.drawLine(right - tickLen, focusY, right, focusY, focusPaint)
 
-            // Vertical Sun Exposure slider beside the focus square (flips to left side if near right edge)
             val sliderX = if (right + 28f * dp < w) right + 18f * dp else left - 18f * dp
-            val trackHalf = 40f * dp
+            val trackHalf = 38f * dp
             val trackTop = focusY - trackHalf
             val trackBot = focusY + trackHalf
             val sunY = (focusY - evNorm.coerceIn(-1f, 1f) * (trackHalf - 10f * dp))
             val sunGap = 11f * dp
 
-            // Upper & lower slider track segments around the sun icon
             if (sunY - sunGap > trackTop) {
                 canvas.drawLine(sliderX, trackTop, sliderX, sunY - sunGap, focusPaint)
             }
@@ -150,11 +143,10 @@ class CameraOverlayView @JvmOverloads constructor(
                 canvas.drawLine(sliderX, sunY + sunGap, sliderX, trackBot, focusPaint)
             }
 
-            // Sun icon at (sliderX, sunY)
-            val sunR = 3.6f * dp
+            val sunR = 3.5f * dp
             canvas.drawCircle(sliderX, sunY, sunR, sunFillPaint)
-            val rayIn = 5.4f * dp
-            val rayOut = 7.8f * dp
+            val rayIn = 5.2f * dp
+            val rayOut = 7.6f * dp
             for (k in 0 until 8) {
                 val ang = (k * Math.PI / 4.0)
                 val cs = cos(ang).toFloat()

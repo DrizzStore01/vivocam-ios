@@ -6,10 +6,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.ColorMatrixColorFilter
+import android.graphics.Bitmap
 import android.graphics.Outline
-import android.graphics.Paint
-import android.graphics.RenderEffect
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -57,24 +55,26 @@ import kotlin.math.ln
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var preview: PreviewView
+    private lateinit var effectPreviewLayer: ImageView
     private lateinit var overlayView: CameraOverlayView
     private lateinit var shutter: ImageView
     private lateinit var thumb: ImageView
     private lateinit var evLabel: TextView
     private lateinit var liveBadge: TextView
-    private lateinit var styleBadge: TextView
     private lateinit var flashOverlay: View
     private lateinit var btnFlash: ImageView
-    private lateinit var btnGrid: ImageView
+    private lateinit var btnStyles: ImageView
     private lateinit var btnEffects: ImageView
     private lateinit var btnLive: ImageView
-    private lateinit var btnChevron: TextView
+    private lateinit var btnChevron: ImageView
+    private lateinit var btnGrid: TextView
     private lateinit var btnFlip: ImageView
     private lateinit var effectsPanel: LinearLayout
     private lateinit var effectsContainer: LinearLayout
     private lateinit var effectTitleTxt: TextView
     private lateinit var effectSubTxt: TextView
     private val effectCardViews = ArrayList<LinearLayout>()
+    private val effectThumbViews = ArrayList<ImageView>()
     private val zooms by lazy { listOf(findViewById<TextView>(R.id.z1), findViewById<TextView>(R.id.z2), findViewById<TextView>(R.id.z3)) }
     private val zoomTargets = listOf(1f, 2f, 4f)
 
@@ -91,9 +91,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private val live = LiveBuffer()
     private val analysisExec = Executors.newSingleThreadExecutor()
+    private val previewFxExec = Executors.newSingleThreadExecutor()
     private val procExec = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
+    @Volatile private var previewFxBusy = false
+    private var lastThumbUpdateMs = 0L
 
     private var zoomAnim: ValueAnimator? = null
     private var badgeAnim: ValueAnimator? = null
@@ -134,51 +137,41 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         preview = findViewById(R.id.preview)
+        effectPreviewLayer = findViewById(R.id.effectPreviewLayer)
         overlayView = findViewById(R.id.overlayView)
         shutter = findViewById(R.id.shutter)
         thumb = findViewById(R.id.thumb)
         evLabel = findViewById(R.id.evLabel)
         liveBadge = findViewById(R.id.liveBadge)
-        styleBadge = findViewById(R.id.styleBadge)
         flashOverlay = findViewById(R.id.flashOverlay)
         btnFlash = findViewById(R.id.btnFlash)
-        btnGrid = findViewById(R.id.btnGrid)
+        btnStyles = findViewById(R.id.btnStyles)
         btnEffects = findViewById(R.id.btnEffects)
         btnLive = findViewById(R.id.btnLive)
         btnChevron = findViewById(R.id.btnChevron)
+        btnGrid = findViewById(R.id.btnGrid)
         btnFlip = findViewById(R.id.btnFlip)
         effectsPanel = findViewById(R.id.effectsPanel)
         effectsContainer = findViewById(R.id.effectsContainer)
         effectTitleTxt = findViewById(R.id.effectTitleTxt)
         effectSubTxt = findViewById(R.id.effectSubTxt)
 
-        // ---- layout: rounded 3:4 iPhone viewfinder card ----
-        val margin = dp(6f).toInt()
-        val pw = resources.displayMetrics.widthPixels - margin * 2
+        // ---- Authentic 1:1 iPhone 4:3 Edge-to-Edge Viewfinder Layout ----
+        val pw = resources.displayMetrics.widthPixels
         val ph = pw * 4 / 3
-        val top = dp(68f).toInt()
+        val top = dp(52f).toInt()
         preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         preview.scaleType = PreviewView.ScaleType.FILL_CENTER
-        for (v in listOf(preview, overlayView, flashOverlay)) {
-            v.layoutParams = FrameLayout.LayoutParams(pw, ph).apply { topMargin = top; leftMargin = margin }
-            v.outlineProvider = roundOutline(dp(24f)); v.clipToOutline = true
+        for (v in listOf(preview, effectPreviewLayer, overlayView, flashOverlay)) {
+            v.layoutParams = FrameLayout.LayoutParams(pw, ph).apply { topMargin = top }
         }
-        (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph - dp(52f).toInt()
-        (liveBadge.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(12f).toInt(); leftMargin = margin + dp(12f).toInt() }
-        (styleBadge.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(12f).toInt(); rightMargin = margin + dp(12f).toInt() }
-        (evLabel.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(12f).toInt() }
-        (effectsPanel.layoutParams as FrameLayout.LayoutParams).apply {
-            width = pw
-            leftMargin = margin
-            topMargin = top + ph - dp(126f).toInt()
-        }
-        effectsPanel.outlineProvider = roundOutline(dp(20f)); effectsPanel.clipToOutline = true
-        (findViewById<View>(R.id.modeRow).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph + dp(12f).toInt()
-        thumb.outlineProvider = roundOutline(dp(12f)); thumb.clipToOutline = true
-        zooms.forEach { it.background = ContextCompat.getDrawable(this, R.drawable.chip_bg) }
+        (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = top + ph - dp(48f).toInt()
+        (liveBadge.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(10f).toInt() }
+        (evLabel.layoutParams as FrameLayout.LayoutParams).apply { topMargin = top + dp(10f).toInt() }
+        thumb.outlineProvider = roundOutline(dp(6f)); thumb.clipToOutline = true
 
         buildEffectsCarousel()
-        applyRealtimePreviewEffect(currentEffect)
+        updateEffectLayerVisibility()
 
         shutter.setOnClickListener { takePhoto() }
         thumb.setOnClickListener { openLastPhotoInGallery() }
@@ -198,15 +191,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             updateToggles()
             btnGrid.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
+        btnStyles.setOnClickListener { toggleEffectsDrawer() }
         btnEffects.setOnClickListener { toggleEffectsDrawer() }
         btnChevron.setOnClickListener { toggleEffectsDrawer() }
-        styleBadge.setOnClickListener { toggleEffectsDrawer() }
         findViewById<View>(R.id.modeEffectQuick).setOnClickListener { toggleEffectsDrawer() }
         btnLive.setOnClickListener {
             liveOn = !liveOn
             updateToggles()
             btnLive.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            toast(if (liveOn) "Live Photo 60fps aktif" else "Live Photo mati")
+            if (liveOn) showLiveBadgeBriefly()
+            toast(if (liveOn) "LIVE" else "LIVE OFF")
             bind()
         }
         zooms.forEachIndexed { i, v -> v.setOnClickListener { smoothZoom(zoomTargets[i]) } }
@@ -263,7 +257,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val rawRoll = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat()
                 smoothRoll = smoothRoll * 0.82f + rawRoll * 0.18f
                 overlayView.rollDeg = smoothRoll
-                val isLevel = abs(smoothRoll) <= 1.15f && abs(smoothRoll) < 18f
+                val isLevel = abs(smoothRoll) <= 1.15f && abs(smoothRoll) < 15f
                 if (isLevel && !wasLevelLocked && gridOn) {
                     overlayView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
@@ -274,46 +268,59 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
+    /**
+     * Builds the iPhone-style horizontal filter strip with live square thumbnail previews below the viewfinder.
+     */
     private fun buildEffectsCarousel() {
         effectsContainer.removeAllViews()
         effectCardViews.clear()
+        effectThumbViews.clear()
         val all = IosEffect.values()
-        all.forEachIndexed { index, fx ->
+        all.forEach { fx ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                val lp = LinearLayout.LayoutParams(dp(76f).toInt(), dp(68f).toInt())
+                gravity = Gravity.CENTER_HORIZONTAL
+                val lp = LinearLayout.LayoutParams(dp(64f).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.marginEnd = dp(8f).toInt()
                 layoutParams = lp
-                setPadding(dp(6f).toInt(), dp(6f).toInt(), dp(6f).toInt(), dp(6f).toInt())
-                setOnClickListener {
-                    selectEffect(fx, true)
-                }
+                setOnClickListener { selectEffect(fx, true) }
             }
 
-            // Color orb swatch representing the iPhone Photographic Style / Filter
-            val swatch = View(this).apply {
-                val sLp = LinearLayout.LayoutParams(dp(24f).toInt(), dp(24f).toInt())
-                sLp.bottomMargin = dp(5f).toInt()
-                layoutParams = sLp
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(fx.badgeColor)
-                    setStroke(dp(1.5f).toInt(), 0xCCFFFFFF.toInt())
-                }
-            }
             val label = TextView(this).apply {
                 text = fx.title
-                textSize = 10.5f
+                textSize = 9.5f
                 gravity = Gravity.CENTER
                 maxLines = 1
-                setTextColor(0xFFFFFFFF.toInt())
+                setTextColor(0xCCFFFFFF.toInt())
                 paint.isFakeBoldText = true
+                val lLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lLp.bottomMargin = dp(4f).toInt()
+                layoutParams = lLp
             }
-            card.addView(swatch)
+
+            // Square filter preview tile (just like iPhone's filter strip squares)
+            val squareBox = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(54f).toInt(), dp(54f).toInt())
+                setPadding(dp(2f).toInt(), dp(2f).toInt(), dp(2f).toInt(), dp(2f).toInt())
+            }
+            val thumbImg = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(3f)
+                    setColor(fx.badgeColor and 0x55FFFFFF)
+                }
+                outlineProvider = roundOutline(dp(3f))
+                clipToOutline = true
+            }
+            squareBox.addView(thumbImg)
+
             card.addView(label)
+            card.addView(squareBox)
             effectsContainer.addView(card)
             effectCardViews.add(card)
+            effectThumbViews.add(thumbImg)
         }
         refreshEffectsCarouselSelection()
     }
@@ -321,47 +328,81 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun selectEffect(fx: IosEffect, haptic: Boolean) {
         currentEffect = fx
         if (haptic) effectsPanel.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        applyRealtimePreviewEffect(fx)
+        updateEffectLayerVisibility()
         refreshEffectsCarouselSelection()
         updateToggles()
+    }
+
+    private fun updateEffectLayerVisibility() {
+        // NEVER use PreviewView.setLayerType or setRenderEffect (which freezes TextureView on MediaTek/PowerVR).
+        // Instead, when an effect other than ORIGINAL is active, `effectPreviewLayer` renders the live color-graded
+        // camera stream at 30fps on top of PreviewView without ever freezing!
+        if (currentEffect == IosEffect.ORIGINAL) {
+            effectPreviewLayer.visibility = View.GONE
+        } else {
+            effectPreviewLayer.visibility = View.VISIBLE
+        }
     }
 
     private fun refreshEffectsCarouselSelection() {
         val all = IosEffect.values()
         effectTitleTxt.text = currentEffect.title.uppercase(Locale.US)
         effectSubTxt.text = currentEffect.subtitle
-        effectSubTxt.setTextColor(currentEffect.badgeColor)
-        styleBadge.text = currentEffect.title.uppercase(Locale.US)
-        styleBadge.setTextColor(currentEffect.badgeColor)
 
         all.forEachIndexed { i, fx ->
             val card = effectCardViews.getOrNull(i) ?: return@forEachIndexed
             val selected = fx == currentEffect
-            card.setBackgroundResource(if (selected) R.drawable.effect_card_selected else R.drawable.effect_card_normal)
-            card.animate().scaleX(if (selected) 1.05f else 0.96f).scaleY(if (selected) 1.05f else 0.96f).setDuration(140).start()
+            val label = card.getChildAt(0) as? TextView
+            val squareBox = card.getChildAt(1) as? FrameLayout
+            label?.setTextColor(if (selected) 0xFFFFD60A.toInt() else 0x99FFFFFF.toInt())
+            squareBox?.setBackgroundResource(if (selected) R.drawable.filter_thumb_selected else R.drawable.filter_thumb_normal)
         }
     }
 
     /**
-     * Applies the selected iPhone Photographic Style / Filter in real time to the live camera viewfinder
-     * using hardware GPU ColorFilter / RenderEffect (zero CPU overhead).
+     * Called on each camera frame from ImageAnalysis.
+     * Renders the real-time color-graded viewfinder bitmap (when an effect is active)
+     * and periodically updates the mini square thumbnails inside the iOS filter tray.
      */
-    private fun applyRealtimePreviewEffect(fx: IosEffect) {
-        val cm = fx.toPreviewColorMatrix()
-        val filter = ColorMatrixColorFilter(cm)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (fx == IosEffect.ORIGINAL) {
-                preview.setRenderEffect(null)
-            } else {
-                preview.setRenderEffect(RenderEffect.createColorFilterEffect(filter))
-            }
-        } else {
-            // API 24-30 hardware layer ColorFilter on PreviewView
-            if (fx == IosEffect.ORIGINAL) {
-                preview.setLayerType(View.LAYER_TYPE_NONE, null)
-            } else {
-                val layerPaint = Paint().apply { colorFilter = filter }
-                preview.setLayerType(View.LAYER_TYPE_HARDWARE, layerPaint)
+    private fun onRealtimeEffectFrame(frame: Frame, w: Int, h: Int, rot: Int) {
+        val fx = currentEffect
+        val trayOpen = effectsOpen
+        if (fx == IosEffect.ORIGINAL && !trayOpen) return
+        if (previewFxBusy) return
+        previewFxBusy = true
+        val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+        previewFxExec.execute {
+            try {
+                if (fx != IosEffect.ORIGINAL) {
+                    val bmp = LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, fx)
+                    if (bmp != null) {
+                        runOnUiThread {
+                            if (currentEffect != IosEffect.ORIGINAL) {
+                                effectPreviewLayer.setImageBitmap(bmp)
+                                if (effectPreviewLayer.visibility != View.VISIBLE) {
+                                    effectPreviewLayer.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                    }
+                }
+                // Update live filter strip square thumbnails every ~350ms when the filter drawer is open
+                val nowMs = System.currentTimeMillis()
+                if (trayOpen && nowMs - lastThumbUpdateMs > 350L) {
+                    lastThumbUpdateMs = nowMs
+                    val all = IosEffect.values()
+                    val thumbs = Array<Bitmap?>(all.size) { idx ->
+                        LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, all[idx])
+                    }
+                    runOnUiThread {
+                        thumbs.forEachIndexed { idx, b ->
+                            if (b != null) effectThumbViews.getOrNull(idx)?.setImageBitmap(b)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                previewFxBusy = false
             }
         }
     }
@@ -369,21 +410,27 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun toggleEffectsDrawer() {
         effectsOpen = !effectsOpen
         btnEffects.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        btnChevron.text = if (effectsOpen) "⌃" else "⌄"
-        val zoomRow = findViewById<View>(R.id.zoomRow)
+        btnChevron.setImageResource(if (effectsOpen) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up)
         if (effectsOpen) {
             effectsPanel.visibility = View.VISIBLE
             effectsPanel.alpha = 0f
-            effectsPanel.translationY = dp(24f)
-            effectsPanel.animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
-            zoomRow.animate().translationY(-dp(118f)).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+            effectsPanel.translationY = dp(16f)
+            effectsPanel.animate().alpha(1f).translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
         } else {
-            effectsPanel.animate().alpha(0f).translationY(dp(24f)).setDuration(180).withEndAction {
+            effectsPanel.animate().alpha(0f).translationY(dp(16f)).setDuration(160).withEndAction {
                 effectsPanel.visibility = View.GONE
             }.start()
-            zoomRow.animate().translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
         }
         updateToggles()
+    }
+
+    private fun showLiveBadgeBriefly() {
+        badgeAnim?.cancel()
+        liveBadge.alpha = 1f
+        liveBadge.visibility = View.VISIBLE
+        liveBadge.animate().alpha(0f).setStartDelay(900).setDuration(250).withEndAction {
+            if (!busy) liveBadge.visibility = View.GONE
+        }.start()
     }
 
     private fun openLastPhotoInGallery() {
@@ -412,12 +459,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updateToggles() {
         val yellow = 0xFFFFD60A.toInt()
         val white = 0xFFFFFFFF.toInt()
-        val muted = 0x88FFFFFF.toInt()
-        btnLive.setColorFilter(if (liveOn) yellow else muted)
-        btnGrid.setColorFilter(if (gridOn) yellow else white)
-        val fxActive = currentEffect != IosEffect.ORIGINAL || effectsOpen
-        btnEffects.setColorFilter(if (fxActive) currentEffect.badgeColor else white)
-        btnChevron.setTextColor(if (effectsOpen) yellow else white)
+        val muted = 0x77FFFFFF.toInt()
+        btnLive.setImageResource(if (liveOn) R.drawable.ic_live else R.drawable.ic_live_off)
+        btnLive.setColorFilter(if (liveOn) yellow else white)
+        btnGrid.setTextColor(if (gridOn) yellow else muted)
+        val fxActive = currentEffect != IosEffect.ORIGINAL
+        btnEffects.setColorFilter(if (fxActive || effectsOpen) yellow else white)
+        btnStyles.setColorFilter(if (fxActive) yellow else white)
     }
 
     private fun start() {
@@ -446,24 +494,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .build()
         imageCapture = ic
         try {
-            if (liveOn) {
-                val an = ImageAnalysis.Builder()
-                    .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
-                        .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
-                an.setAnalyzer(analysisExec) { img -> try { live.onFrame(img) } finally { img.close() } }
+            // Always bind ImageAnalysis so both 60fps Live Photo and Real-Time Non-Freezing Effect Preview work seamlessly
+            val an = ImageAnalysis.Builder()
+                .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
+                    .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                .build()
+            an.setAnalyzer(analysisExec) { img ->
                 try {
-                    camera = p.bindToLifecycle(this, selector, pv, ic, an)
-                } catch (e: Exception) {
-                    p.unbindAll()
-                    liveOn = false; updateToggles(); toast("HP tidak support Live Photo")
-                    camera = p.bindToLifecycle(this, selector, pv, ic)
+                    live.onFrame(img)
+                    val lf = live.latestFrame
+                    if (lf != null) {
+                        onRealtimeEffectFrame(lf, live.width, live.height, live.rotation)
+                    }
+                } finally {
+                    img.close()
                 }
-            } else camera = p.bindToLifecycle(this, selector, pv, ic)
+            }
+            try {
+                camera = p.bindToLifecycle(this, selector, pv, ic, an)
+            } catch (e: Exception) {
+                p.unbindAll()
+                liveOn = false; updateToggles()
+                camera = p.bindToLifecycle(this, selector, pv, ic)
+            }
             updateZoomUi(1f)
-            applyRealtimePreviewEffect(currentEffect)
+            updateEffectLayerVisibility()
         } catch (e: Exception) { toast("Gagal buka kamera: ${e.message}") }
     }
 
@@ -479,8 +536,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             ImageCapture.FLASH_MODE_ON -> R.drawable.ic_flash_on
             else -> R.drawable.ic_flash_off
         })
-        btnFlash.setColorFilter(if (flashMode == ImageCapture.FLASH_MODE_OFF) 0xFFFFFFFF.toInt() else 0xFFFFD60A.toInt())
-        btnFlash.animate().scaleX(1.2f).scaleY(1.2f).setDuration(90).withEndAction { btnFlash.animate().scaleX(1f).scaleY(1f).setDuration(140).start() }.start()
+        if (flashMode == ImageCapture.FLASH_MODE_ON) {
+            btnFlash.clearColorFilter()
+        } else {
+            btnFlash.setColorFilter(if (flashMode == ImageCapture.FLASH_MODE_AUTO) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
+        }
+        btnFlash.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction { btnFlash.animate().scaleX(1f).scaleY(1f).setDuration(140).start() }.start()
         btnFlash.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
@@ -518,8 +579,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val on = i == active
             v.text = if (on) String.format(Locale.US, "%.1fx", r).replace(".0x", "x") else zoomTargets[i].toInt().toString()
             v.setTextColor(if (on) 0xFFFFD60A.toInt() else 0xFFFFFFFF.toInt())
-            val s = if (on) 1.12f else 0.9f
-            if (abs(v.scaleX - s) > 0.01f) v.animate().scaleX(s).scaleY(s).setDuration(160).start()
+            v.setBackgroundResource(if (on) R.drawable.zoom_chip_active else R.drawable.zoom_chip_inactive)
+            val s = if (on) 1.08f else 0.92f
+            if (abs(v.scaleX - s) > 0.01f) v.animate().scaleX(s).scaleY(s).setDuration(150).start()
         }
     }
 
@@ -560,7 +622,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         overlayView.invalidate()
         if (showPill && evIndex != 0) {
             val evVal = evIndex * st.exposureCompensationStep.toFloat()
-            evLabel.text = String.format(Locale.US, "☀ %+.1f EV", evVal)
+            evLabel.text = String.format(Locale.US, "☀ %+.1f", evVal)
             evLabel.visibility = View.VISIBLE
         } else if (evIndex == 0) {
             evLabel.visibility = View.GONE
@@ -587,9 +649,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun setBadge(on: Boolean) {
         badgeAnim?.cancel()
         if (on) {
+            liveBadge.animate().cancel()
+            liveBadge.alpha = 1f
             liveBadge.visibility = View.VISIBLE
-            badgeAnim = ValueAnimator.ofFloat(1f, 0.35f).apply {
-                duration = 450; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
+            badgeAnim = ValueAnimator.ofFloat(1f, 0.45f).apply {
+                duration = 420; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE
                 addUpdateListener { liveBadge.alpha = it.animatedValue as Float }
                 start()
             }
@@ -597,15 +661,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun pressAnim() {
-        shutter.animate().scaleX(0.86f).scaleY(0.86f).setDuration(70).withEndAction {
-            shutter.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(3f)).start()
+        shutter.animate().scaleX(0.88f).scaleY(0.88f).setDuration(65).withEndAction {
+            shutter.animate().scaleX(1f).scaleY(1f).setDuration(200).setInterpolator(OvershootInterpolator(2.5f)).start()
         }.start()
     }
 
     private fun flashScreen() {
         flashOverlay.animate().cancel()
-        flashOverlay.alpha = 0.75f
-        flashOverlay.animate().alpha(0f).setDuration(240).start()
+        flashOverlay.alpha = 0.72f
+        flashOverlay.animate().alpha(0f).setDuration(220).start()
     }
 
     // ---------- capture pipeline ----------
