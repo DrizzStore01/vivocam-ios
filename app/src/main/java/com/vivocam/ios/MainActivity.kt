@@ -131,7 +131,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var subPanelMode = 0 // 0 = grid, 1 = styles, 2 = perspective
     private var currentEffect: IosEffect = IosEffect.STANDARD
     @Volatile private var currentPerspective: PerspectiveConfig = PerspectiveConfig.NONE
+    private var saved05xPerspective: PerspectiveConfig = PerspectiveConfig.PRESET_05X
     private var is05xModeActive = false
+    private var perspTransitionAnim: ValueAnimator? = null
     private var lastSavedUri: Uri? = null
 
     private val live = LiveBuffer()
@@ -281,13 +283,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         z05Btn.setOnClickListener {
             z05Btn.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (!is05xModeActive) {
-                // Activate 0.5x Ultra-Wide Perspective preset & smooth zoom to widest 1.0x hardware focal length
-                is05xModeActive = true
-                if (!currentPerspective.isActive) {
-                    applyPerspectiveConfigToSliders(PerspectiveConfig.PRESET_05X)
-                }
-                smoothZoom(1f, keep05xActive = true)
-                toast("0.5x Ultra-Wide Perspective aktif (Tap .5x lagi untuk atur slider)")
+                // Smoothly animate from current zoom (1x / 2x / 4x) into 0.5x Ultra-Wide Perspective!
+                val targetCfg = if (saved05xPerspective.isActive) saved05xPerspective else PerspectiveConfig.PRESET_05X
+                animateLensAndPerspective(targetZoom = 1f, targetPersp = targetCfg, to05x = true)
             } else {
                 // Tap .5x again while already in 0.5x mode -> open the Perspective Sliders panel!
                 openIos26Menu(targetSubPanel = 2)
@@ -298,12 +296,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         zooms.forEachIndexed { i, v ->
             v.setOnClickListener {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                if (is05xModeActive) {
-                    // Switching from .5x back to 1x/2x/4x turns off the 0.5x preset (unless user manually locked sliders)
-                    is05xModeActive = false
-                    applyPerspectiveConfigToSliders(PerspectiveConfig.NONE)
-                }
-                smoothZoom(zoomTargets[i], keep05xActive = false)
+                animateLensAndPerspective(targetZoom = zoomTargets[i], targetPersp = PerspectiveConfig.NONE, to05x = false)
             }
         }
 
@@ -343,9 +336,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         menuBtnPerspective.setOnClickListener {
             menuBtnPerspective.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (!currentPerspective.isActive) {
-                is05xModeActive = true
-                applyPerspectiveConfigToSliders(PerspectiveConfig.PRESET_05X)
-                smoothZoom(1f, keep05xActive = true)
+                val targetCfg = if (saved05xPerspective.isActive) saved05xPerspective else PerspectiveConfig.PRESET_05X
+                animateLensAndPerspective(targetZoom = 1f, targetPersp = targetCfg, to05x = true)
             }
             switchMenuSubPanel(2)
         }
@@ -359,9 +351,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         findViewById<View>(R.id.btnPerspReset).setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            is05xModeActive = false
-            applyPerspectiveConfigToSliders(PerspectiveConfig.NONE)
-            updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
+            saved05xPerspective = PerspectiveConfig.PRESET_05X
+            animateLensAndPerspective(
+                targetZoom = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f,
+                targetPersp = PerspectiveConfig.NONE,
+                to05x = false
+            )
         }
 
         updateToggles()
@@ -415,6 +410,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 currentPerspective = PerspectiveConfig(w05, vert, horiz)
                 if (fromUser) {
                     is05xModeActive = currentPerspective.isActive
+                    if (currentPerspective.isActive) {
+                        saved05xPerspective = currentPerspective
+                    }
                     updateEffectLayerVisibility()
                     updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
                     updateToggles()
@@ -846,6 +844,67 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         btnFlash.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
+    /**
+     * Smoothly animates both hardware zoom AND 0.5x Ultra-Wide Perspective Warp simultaneously
+     * over 430ms with a decelerating optical curve, just like switching to a physical 0.5x Ultra-Wide lens on iPhone!
+     */
+    private fun animateLensAndPerspective(targetZoom: Float, targetPersp: PerspectiveConfig, to05x: Boolean) {
+        val c = camera ?: return
+        val st = c.cameraInfo.zoomState.value ?: return
+        val fromZoom = st.zoomRatio
+        val clampedTargetZoom = targetZoom.coerceIn(st.minZoomRatio, st.maxZoomRatio)
+        val fromPersp = currentPerspective
+
+        zoomAnim?.cancel()
+        perspTransitionAnim?.cancel()
+
+        is05xModeActive = to05x
+        // Keep the live render layer visible throughout the entire transition so the warp animates smoothly at 30fps
+        if (fromPersp.isActive || targetPersp.isActive) {
+            effectPreviewLayer.visibility = View.VISIBLE
+        }
+
+        perspTransitionAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 430
+            interpolator = DecelerateInterpolator(1.75f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                // 1) Interpolate hardware zoom in log space
+                val z = if (abs(clampedTargetZoom - fromZoom) > 0.005f) {
+                    exp(ln(fromZoom) + (ln(clampedTargetZoom) - ln(fromZoom)) * t)
+                } else clampedTargetZoom
+                c.cameraControl.setZoomRatio(z)
+
+                // 2) Interpolate 0.5x Perspective Warp continuously frame-by-frame
+                val interpCfg = PerspectiveConfig.lerp(fromPersp, targetPersp, t)
+                currentPerspective = interpCfg
+
+                // 3) Sync slider positions & zoom dial UI
+                syncSliderValuesOnly(interpCfg)
+                updateZoomUi(z)
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    currentPerspective = targetPersp
+                    syncSliderValuesOnly(targetPersp)
+                    updateEffectLayerVisibility()
+                    updateZoomUi(clampedTargetZoom)
+                    updateToggles()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun syncSliderValuesOnly(cfg: PerspectiveConfig) {
+        seekWide05.progress = (cfg.wide05 * 100f).toInt().coerceIn(0, 100)
+        seekVertPersp.progress = (cfg.vert * 100f + 100f).toInt().coerceIn(0, 200)
+        seekHorizPersp.progress = (cfg.horiz * 100f + 100f).toInt().coerceIn(0, 200)
+        valWide05.text = "${seekWide05.progress}%"
+        valVertPersp.text = String.format(Locale.US, "%+d", seekVertPersp.progress - 100)
+        valHorizPersp.text = String.format(Locale.US, "%+d", seekHorizPersp.progress - 100)
+    }
+
     // ---------- zoom ----------
     private fun setZoom(ratio: Float) {
         val c = camera ?: return
@@ -856,34 +915,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun smoothZoom(target: Float, keep05xActive: Boolean = false) {
-        val c = camera ?: return
-        val st = c.cameraInfo.zoomState.value ?: return
-        val to = target.coerceIn(st.minZoomRatio, st.maxZoomRatio)
-        val from = st.zoomRatio
-        zoomAnim?.cancel()
-        if (abs(to - from) < 0.01f) {
-            updateZoomUi(to)
-            return
-        }
-        zoomAnim = ValueAnimator.ofFloat(ln(from), ln(to)).apply {
-            duration = 420
-            interpolator = DecelerateInterpolator(1.6f)
-            addUpdateListener {
-                val z = exp(it.animatedValue as Float)
-                c.cameraControl.setZoomRatio(z)
-                updateZoomUi(z)
-            }
-            start()
-        }
+        val targetPersp = if (keep05xActive) currentPerspective else PerspectiveConfig.NONE
+        animateLensAndPerspective(target, targetPersp, keep05xActive)
     }
 
     private fun updateZoomUi(r: Float) {
         val yellow = 0xFFFFD60A.toInt()
         val white = 0xFFFFFFFF.toInt()
-        val show05Selected = is05xModeActive && currentPerspective.isActive && r <= 1.15f
+        val w05Ratio = (currentPerspective.wide05 / 0.65f).coerceIn(0f, 1f)
+        val show05Selected = is05xModeActive || currentPerspective.isActive
 
-        // Update .5x button
-        z05Btn.text = if (show05Selected) ".5x" else ".5"
+        // Smoothly display virtual focal ratio (1.0x -> 0.5x) on the .5x button during transition
+        val virtual05Val = (1.0f - 0.5f * w05Ratio).coerceIn(0.5f, 1.0f)
+        z05Btn.text = if (show05Selected) {
+            if (virtual05Val <= 0.55f) ".5x" else String.format(Locale.US, ".%dx", (virtual05Val * 10f).toInt().coerceIn(5, 9))
+        } else ".5"
         z05Btn.setTextColor(if (show05Selected) yellow else white)
         z05Btn.setBackgroundResource(if (show05Selected) R.drawable.zoom_active_ios26 else R.drawable.zoom_inactive_ios26)
         val z05Size = if (show05Selected) dp(37f).toInt() else dp(29f).toInt()
