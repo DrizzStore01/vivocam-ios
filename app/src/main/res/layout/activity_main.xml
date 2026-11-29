@@ -3,63 +3,116 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="#000000">
 
+    <!-- 3:4 Viewfinder + Real-Time Effect Filter -->
     <androidx.camera.view.PreviewView android:id="@+id/preview"
+        android:layout_width="match_parent" android:layout_height="match_parent" />
+
+    <!-- iOS Grid 3x3 + Horizon Level + Focus Square & Sun Exposure Slider -->
+    <com.vivocam.ios.CameraOverlayView android:id="@+id/overlayView"
         android:layout_width="match_parent" android:layout_height="match_parent" />
 
     <View android:id="@+id/flashOverlay" android:layout_width="match_parent" android:layout_height="match_parent"
         android:background="#FFFFFF" android:alpha="0" />
 
-    <ImageView android:id="@+id/focusRing" android:layout_width="68dp" android:layout_height="68dp"
-        android:visibility="gone" android:src="@drawable/focus_ring" />
-
-    <TextView android:id="@+id/evLabel" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:visibility="gone" android:textColor="#FFD60A" android:textSize="12sp" android:textStyle="bold"
-        android:background="@drawable/pill" android:paddingHorizontal="9dp" android:paddingVertical="3dp" />
-
+    <!-- Top-left LIVE recording indicator badge inside viewfinder -->
     <TextView android:id="@+id/liveBadge" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_gravity="top|start" android:visibility="gone" android:text="● LIVE"
-        android:textColor="#FFD60A" android:textSize="12sp" android:textStyle="bold"
-        android:background="@drawable/pill" android:paddingHorizontal="12dp" android:paddingVertical="5dp" />
+        android:textColor="#000000" android:textSize="11sp" android:textStyle="bold"
+        android:background="@drawable/effect_card_selected" android:backgroundTint="#FFD60A"
+        android:paddingHorizontal="10dp" android:paddingVertical="3dp" />
 
+    <!-- Top-right Active Photographic Style / Effect pill badge inside viewfinder -->
+    <TextView android:id="@+id/styleBadge" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|end" android:text="STANDARD"
+        android:textColor="#FFD60A" android:textSize="10sp" android:textStyle="bold"
+        android:letterSpacing="0.08" android:background="@drawable/pill"
+        android:paddingHorizontal="10dp" android:paddingVertical="4dp" />
+
+    <!-- EV numeric pill at top center of viewfinder when adjusting exposure -->
+    <TextView android:id="@+id/evLabel" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal" android:visibility="gone"
+        android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold"
+        android:background="@drawable/pill" android:paddingHorizontal="10dp" android:paddingVertical="3dp" />
+
+    <!-- iOS Zoom Dial Ring (1x / 2 / 4) floating near bottom of viewfinder -->
     <LinearLayout android:id="@+id/zoomRow" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal" android:background="@drawable/pill"
-        android:padding="4dp" android:orientation="horizontal">
-        <TextView android:id="@+id/z1" android:layout_width="38dp" android:layout_height="38dp" android:gravity="center"
-            android:text="1x" android:textColor="#FFD60A" android:textStyle="bold" android:textSize="13sp"/>
-        <TextView android:id="@+id/z2" android:layout_width="38dp" android:layout_height="38dp" android:gravity="center"
-            android:text="2" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="13sp"/>
-        <TextView android:id="@+id/z3" android:layout_width="38dp" android:layout_height="38dp" android:gravity="center"
-            android:text="4" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="13sp"/>
+        android:padding="3dp" android:orientation="horizontal">
+        <TextView android:id="@+id/z1" android:layout_width="36dp" android:layout_height="36dp" android:gravity="center"
+            android:text="1x" android:textColor="#FFD60A" android:textStyle="bold" android:textSize="12sp"/>
+        <TextView android:id="@+id/z2" android:layout_width="36dp" android:layout_height="36dp" android:gravity="center"
+            android:text="2" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="12sp"/>
+        <TextView android:id="@+id/z3" android:layout_width="36dp" android:layout_height="36dp" android:gravity="center"
+            android:text="4" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="12sp"/>
     </LinearLayout>
 
+    <!-- Slide-up iPhone Photographic Styles & Effects Carousel Strip inside bottom of viewfinder -->
+    <LinearLayout android:id="@+id/effectsPanel" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal" android:orientation="vertical"
+        android:background="#CC0C0C0E" android:paddingVertical="10dp" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:orientation="horizontal" android:paddingBottom="6dp">
+            <TextView android:id="@+id/effectTitleTxt" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="STANDARD" android:textColor="#FFFFFF" android:textSize="12sp"
+                android:textStyle="bold" android:letterSpacing="0.1" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="  ·  " android:textColor="#8E8E93" android:textSize="12sp" />
+            <TextView android:id="@+id/effectSubTxt" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="TONE 0 · WARMTH 0" android:textColor="#FFD60A" android:textSize="11sp"
+                android:textStyle="bold" android:letterSpacing="0.06" />
+        </LinearLayout>
+        <HorizontalScrollView android:id="@+id/effectsScroll" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:scrollbars="none" android:clipToPadding="false"
+            android:paddingHorizontal="14dp">
+            <LinearLayout android:id="@+id/effectsContainer" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:orientation="horizontal" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- iOS 17/18 Top Control Bar -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
-        android:layout_marginTop="14dp" android:gravity="center_vertical" android:paddingHorizontal="22dp">
-        <ImageView android:id="@+id/btnFlash" android:layout_width="44dp" android:layout_height="44dp"
-            android:padding="10dp" android:src="@drawable/ic_flash_off" />
+        android:layout_marginTop="10dp" android:gravity="center_vertical" android:paddingHorizontal="18dp">
+        <ImageView android:id="@+id/btnFlash" android:layout_width="38dp" android:layout_height="38dp"
+            android:padding="8dp" android:src="@drawable/ic_flash_off" android:background="@drawable/top_bar_pill" />
+        <View android:layout_width="10dp" android:layout_height="1dp" />
+        <ImageView android:id="@+id/btnGrid" android:layout_width="38dp" android:layout_height="38dp"
+            android:padding="8dp" android:src="@drawable/ic_grid_ios" android:background="@drawable/top_bar_pill" />
         <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-        <TextView android:id="@+id/btnLive" android:layout_width="wrap_content" android:layout_height="34dp"
-            android:gravity="center" android:text="LIVE" android:textSize="13sp" android:textStyle="bold"
-            android:textColor="#FFD60A" android:background="@drawable/pill" android:paddingHorizontal="14dp"
-            android:drawableStart="@drawable/ic_live" android:drawablePadding="6dp" />
+        <TextView android:id="@+id/btnChevron" android:layout_width="34dp" android:layout_height="26dp"
+            android:gravity="center" android:text="⌄" android:textColor="#CCFFFFFF" android:textSize="16sp"
+            android:textStyle="bold" android:background="@drawable/top_bar_pill" />
         <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-        <TextView android:id="@+id/btnTone" android:layout_width="wrap_content" android:layout_height="34dp"
-            android:gravity="center" android:text="iOS" android:textSize="13sp" android:textStyle="bold"
-            android:textColor="#FFD60A" android:background="@drawable/pill" android:paddingHorizontal="14dp" />
+        <ImageView android:id="@+id/btnEffects" android:layout_width="38dp" android:layout_height="38dp"
+            android:padding="7dp" android:src="@drawable/ic_effects_ios" android:background="@drawable/top_bar_pill" />
+        <View android:layout_width="10dp" android:layout_height="1dp" />
+        <ImageView android:id="@+id/btnLive" android:layout_width="38dp" android:layout_height="38dp"
+            android:padding="8dp" android:src="@drawable/ic_live" android:background="@drawable/top_bar_pill" />
     </LinearLayout>
 
-    <TextView android:id="@+id/modePhoto" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:layout_gravity="top|center_horizontal" android:text="FOTO" android:textColor="#FFD60A"
-        android:textSize="13sp" android:textStyle="bold" android:letterSpacing="0.15" />
+    <!-- iOS Mode Carousel Indicator -->
+    <LinearLayout android:id="@+id/modeRow" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal" android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="LIVE" android:textColor="#66FFFFFF" android:textSize="11sp"
+            android:textStyle="bold" android:letterSpacing="0.14" android:paddingHorizontal="12dp"/>
+        <TextView android:id="@+id/modePhoto" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="PHOTO" android:textColor="#FFD60A" android:textSize="13sp"
+            android:textStyle="bold" android:letterSpacing="0.15" android:paddingHorizontal="12dp"/>
+        <TextView android:id="@+id/modeEffectQuick" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="STYLES" android:textColor="#99FFFFFF" android:textSize="11sp"
+            android:textStyle="bold" android:letterSpacing="0.14" android:paddingHorizontal="12dp"/>
+    </LinearLayout>
 
-    <FrameLayout android:layout_width="match_parent" android:layout_height="100dp"
-        android:layout_gravity="bottom" android:layout_marginBottom="30dp">
-        <ImageView android:id="@+id/thumb" android:layout_width="54dp" android:layout_height="54dp"
-            android:layout_gravity="center_vertical|start" android:layout_marginStart="44dp"
+    <!-- iOS Bottom Shutter & Gallery Bar -->
+    <FrameLayout android:layout_width="match_parent" android:layout_height="96dp"
+        android:layout_gravity="bottom" android:layout_marginBottom="24dp">
+        <ImageView android:id="@+id/thumb" android:layout_width="52dp" android:layout_height="52dp"
+            android:layout_gravity="center_vertical|start" android:layout_marginStart="38dp"
             android:background="@drawable/thumb_bg" android:scaleType="centerCrop" />
-        <ImageView android:id="@+id/shutter" android:layout_width="82dp" android:layout_height="82dp"
+        <ImageView android:id="@+id/shutter" android:layout_width="78dp" android:layout_height="78dp"
             android:layout_gravity="center" android:src="@drawable/shutter_photo" />
-        <ImageView android:id="@+id/btnFlip" android:layout_width="54dp" android:layout_height="54dp"
-            android:layout_gravity="center_vertical|end" android:layout_marginEnd="44dp"
-            android:padding="13dp" android:src="@drawable/ic_flip" android:background="@drawable/circle_btn" />
+        <ImageView android:id="@+id/btnFlip" android:layout_width="50dp" android:layout_height="50dp"
+            android:layout_gravity="center_vertical|end" android:layout_marginEnd="38dp"
+            android:padding="12dp" android:src="@drawable/ic_flip" android:background="@drawable/circle_btn" />
     </FrameLayout>
 </FrameLayout>

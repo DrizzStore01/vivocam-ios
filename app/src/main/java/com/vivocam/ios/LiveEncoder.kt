@@ -8,16 +8,16 @@ import android.media.MediaMuxer
 import java.io.File
 
 object LiveEncoder {
-    fun encode(rawFrames: MutableList<Frame>, w: Int, h: Int, rotation: Int, out: File, applyTone: Boolean = true, rawPresentationUs: Long = 0L): Long {
+    fun encode(rawFrames: MutableList<Frame>, w: Int, h: Int, rotation: Int, out: File, effect: IosEffect = IosEffect.STANDARD, rawPresentationUs: Long = 0L): Long {
         if (rawFrames.size < 6) return -1L
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var started = false
         try {
-            // 1) Apply iPhone tone in-place on the raw frames first
-            if (applyTone) {
+            // 1) Apply selected iPhone Photographic Style / Effect in-place on the raw frames first
+            if (effect != IosEffect.ORIGINAL) {
                 val clipLuma = rawFrames.sumOf { it.luma } / rawFrames.size
-                Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma)
+                Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma, effect)
             }
             val rawDurationUs = ((rawFrames.last().ts - rawFrames.first().ts) / 1000L).coerceAtLeast(1L)
             val presRatio = (rawPresentationUs.toFloat() / rawDurationUs.toFloat()).coerceIn(0f, 1f)

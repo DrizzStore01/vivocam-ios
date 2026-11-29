@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  *   using a single reusable scratch buffer, reducing RAM usage on 3GB Vivo Y15s by ~80% and preventing OOM crashes.
  */
 object LiveStabilizer {
-    private const val CROP_MARGIN = 0.105f // 10.5% border margin for strong gimbal-lock stabilization
+    private const val CROP_MARGIN = 0.055f // 5.5% border margin: wide framing (~1:1 with photo) while keeping gimbal-lock stability
     const val TARGET_STEP_NS = 16_666_667L // Exact 60.0 FPS (16.667 ms)
 
     class Prepared60FpsStream(
@@ -137,8 +137,11 @@ object LiveStabilizer {
         for (i in 0 until n) {
             val targetX = smoothX[i] * (1f - tripodBlendX) + meanX * tripodBlendX
             val targetY = smoothY[i] * (1f - tripodBlendY) + meanY * tripodBlendY
-            corrX[i] = (targetX - pathX[i]).coerceIn(-maxShiftX, maxShiftX)
-            corrY[i] = (targetY - pathY[i]).coerceIn(-maxShiftY, maxShiftY)
+            // Soft-knee tanh limiter so corrections approaching the 5.5% margin decelerate smoothly without hard clipping
+            val rawCx = targetX - pathX[i]
+            val rawCy = targetY - pathY[i]
+            corrX[i] = (maxShiftX * kotlin.math.tanh((rawCx / maxOf(1f, maxShiftX)).toDouble()).toFloat())
+            corrY[i] = (maxShiftY * kotlin.math.tanh((rawCy / maxOf(1f, maxShiftY)).toDouble()).toFloat())
         }
 
         // Normalize timestamps so any ISP capture pause (>55ms) is smoothly bridged
