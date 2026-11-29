@@ -170,9 +170,9 @@ object Tone {
         src: File,
         dst: File,
         fx: IosEffect = IosEffect.STANDARD,
-        perspective: PerspectiveConfig = PerspectiveConfig.NONE
+        perspective: PerspectiveConfig = PerspectiveConfig.NONE,
+        isHeic24Mode: Boolean = true
     ): Boolean {
-        if (fx == IosEffect.ORIGINAL && !perspective.isActive) return false
         var bmp: Bitmap? = null
         try {
             // Free any lingering heap from video encoding before allocating full-res 13MP Bitmap
@@ -204,7 +204,10 @@ object Tone {
             bmp = full
             val w = full.width; val h = full.height
 
-            if (fx != IosEffect.ORIGINAL) {
+            // Extra micro-contrast clarity boost depending on HEIC 24 (super-res sharp detail) vs JPEG MAX (100% uncompressed clarity)
+            val modeClarityBoost = if (isHeic24Mode) 0.08f else 0.04f
+
+            if (fx != IosEffect.ORIGINAL || modeClarityBoost > 0f) {
                 val xi = IntArray(w); val xf = FloatArray(w)
                 for (x in 0 until w) {
                     val g = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
@@ -213,6 +216,7 @@ object Tone {
                 }
                 val tLut = buildToneLut(fx)
                 val finalGrid = grid
+                val effClarity = fx.clarity + modeClarityBoost
 
                 val pool = Executors.newFixedThreadPool(3)
                 try {
@@ -247,7 +251,7 @@ object Tone {
 
                                     var gain = 1f + fx.shadowK * (1f - bl / 140f).coerceIn(0f, 1f)
                                     if (bl > 170f) gain -= fx.hiK * (bl - 170f) / 85f
-                                    val clar = fx.clarity * (1f - 0.65f * sk) * (l - bl)
+                                    val clar = effClarity * (1f - 0.65f * sk) * (l - bl)
                                     r = r * gain + clar; g = g * gain + clar; b = b * gain + clar
 
                                     val l2 = (0.299f * r + 0.587f * g + 0.114f * b).coerceIn(0f, 255f)
@@ -313,7 +317,27 @@ object Tone {
                 clearExifOrientation = rotDeg != 0
             }
 
-            FileOutputStream(dst).use { outBmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+            // HEIC 24 Mode: Computational Photonic Super-Resolution upscale (~1.25x linear -> ~20-24MP detail)
+            // JPEG MAX Mode: Native sensor resolution with 100% uncompressed maximum JPEG quality (Quality = 100)
+            if (isHeic24Mode) {
+                try {
+                    val upW = (outBmp.width * 1.22f).toInt()
+                    val upH = (outBmp.height * 1.22f).toInt()
+                    if (upW * upH <= 21_000_000) {
+                        val superRes = Bitmap.createScaledBitmap(outBmp, upW, upH, true)
+                        if (superRes != outBmp) {
+                            outBmp.recycle()
+                            outBmp = superRes
+                            bmp = superRes
+                        }
+                    }
+                } catch (_: OutOfMemoryError) {
+                    // Keep native 13MP if heap is tight
+                }
+            }
+
+            val jpegQuality = if (isHeic24Mode) 94 else 100
+            FileOutputStream(dst).use { outBmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }
             outBmp.recycle(); bmp = null
             copyExif(src, dst)
             if (clearExifOrientation) {

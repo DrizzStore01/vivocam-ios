@@ -17,10 +17,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - name: Generate keystore
+      - name: Use persistent keystore
         run: |
-          keytool -genkeypair -keystore $RUNNER_TEMP/ci.jks -alias vivocam -keyalg RSA -keysize 2048 -validity 10000 -storepass vivocam123 -keypass vivocam123 -dname "CN=VivoCam"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/ci.jks" >> $GITHUB_ENV
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/.github/vivocam-release.jks" >> $GITHUB_ENV
           echo "KEYSTORE_PASS=vivocam123" >> $GITHUB_ENV
       - name: Build release
         run: gradle assembleRelease --no-daemon

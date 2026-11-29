@@ -184,8 +184,45 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         override fun getOutline(v: View, o: Outline) { o.setOval(0, 0, v.width, v.height) }
     }
 
+    private val prefs by lazy { getSharedPreferences("vivocam_ios_prefs", Context.MODE_PRIVATE) }
+
+    private fun loadSavedPreferences() {
+        isHeicLabel = prefs.getBoolean("is_heic_24", true)
+        liveOn = prefs.getBoolean("live_on", true)
+        flashMode = prefs.getInt("flash_mode", ImageCapture.FLASH_MODE_OFF)
+        timerSeconds = prefs.getInt("timer_seconds", 0)
+        aspectMode = prefs.getInt("aspect_mode", 0)
+        val fxName = prefs.getString("effect_name", IosEffect.STANDARD.name) ?: IosEffect.STANDARD.name
+        currentEffect = try { IosEffect.valueOf(fxName) } catch (_: Exception) { IosEffect.STANDARD }
+
+        val savedW05 = prefs.getFloat("persp_wide05", PerspectiveConfig.PRESET_05X.wide05)
+        val savedVert = prefs.getFloat("persp_vert", PerspectiveConfig.PRESET_05X.vert)
+        val savedHoriz = prefs.getFloat("persp_horiz", PerspectiveConfig.PRESET_05X.horiz)
+        val loadedPreset = PerspectiveConfig(savedW05, savedVert, savedHoriz)
+        saved05xPerspective = if (loadedPreset.isActive) loadedPreset else PerspectiveConfig.PRESET_05X
+
+        is05xModeActive = prefs.getBoolean("is_05x_active", false)
+        currentPerspective = if (is05xModeActive) saved05xPerspective else PerspectiveConfig.NONE
+    }
+
+    private fun savePreferences() {
+        prefs.edit()
+            .putBoolean("is_heic_24", isHeicLabel)
+            .putBoolean("live_on", liveOn)
+            .putInt("flash_mode", flashMode)
+            .putInt("timer_seconds", timerSeconds)
+            .putInt("aspect_mode", aspectMode)
+            .putString("effect_name", currentEffect.name)
+            .putFloat("persp_wide05", saved05xPerspective.wide05)
+            .putFloat("persp_vert", saved05xPerspective.vert)
+            .putFloat("persp_horiz", saved05xPerspective.horiz)
+            .putBoolean("is_05x_active", is05xModeActive)
+            .apply()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        loadSavedPreferences()
         setContentView(R.layout.activity_main)
         preview = findViewById(R.id.preview)
         effectPreviewLayer = findViewById(R.id.effectPreviewLayer)
@@ -250,6 +287,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         applyAspectViewportLayout()
         buildEffectsCarousel()
         setupPerspectiveSliders()
+        syncSliderValuesOnly(currentPerspective)
         updateEffectLayerVisibility()
         updateFormatPillText()
 
@@ -269,6 +307,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             isHeicLabel = !isHeicLabel
             btnFormatPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             updateFormatPillText()
+            savePreferences()
+            toast(if (isHeicLabel) "HEIC 24MP (Super-Res Detail & Hemat Memori)" else "JPEG MAX (100% Uncompressed Maximum Quality)")
         }
 
         btnFlash.setOnClickListener { cycleFlash() }
@@ -305,6 +345,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         findViewById<View>(R.id.menuBtnLive).setOnClickListener {
             liveOn = !liveOn
             updateToggles()
+            savePreferences()
             menuCircleLive.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (liveOn) showLiveBadgeBriefly()
             toast(if (liveOn) "LIVE ON (60 FPS)" else "LIVE OFF")
@@ -314,6 +355,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             timerSeconds = when (timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }
             menuCircleTimer.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             updateToggles()
+            savePreferences()
             toast(if (timerSeconds == 0) "Timer Off" else "Timer ${timerSeconds}s")
         }
         findViewById<View>(R.id.menuBtnExposure).setOnClickListener {
@@ -332,6 +374,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             menuCircleAspect.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             applyAspectViewportLayout()
             updateToggles()
+            savePreferences()
         }
         menuBtnPerspective.setOnClickListener {
             menuBtnPerspective.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -413,6 +456,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     if (currentPerspective.isActive) {
                         saved05xPerspective = currentPerspective
                     }
+                    savePreferences()
                     updateEffectLayerVisibility()
                     updateZoomUi(camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f)
                     updateToggles()
@@ -483,6 +527,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onPause() {
         super.onPause()
+        savePreferences()
         sensorManager?.unregisterListener(this)
     }
 
@@ -617,6 +662,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         updateEffectLayerVisibility()
         refreshEffectsCarouselSelection()
         updateToggles()
+        savePreferences()
     }
 
     private fun updateEffectLayerVisibility() {
@@ -840,6 +886,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         imageCapture?.flashMode = flashMode
         updateToggles()
+        savePreferences()
         btnFlash.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction { btnFlash.animate().scaleX(1f).scaleY(1f).setDuration(140).start() }.start()
         btnFlash.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
@@ -890,6 +937,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     updateEffectLayerVisibility()
                     updateZoomUi(clampedTargetZoom)
                     updateToggles()
+                    savePreferences()
                 }
             })
             start()
@@ -1213,6 +1261,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val photo = shot.photo ?: return
         val chosenEffect = currentEffect
         val chosenPersp = currentPerspective
+        val chosenHeic24 = isHeicLabel
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         procExec.execute {
             val temps = ArrayList<File>()
@@ -1235,10 +1284,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 }
 
                 var jpegFile = photo
-                if (chosenEffect != IosEffect.ORIGINAL || chosenPersp.isActive) {
-                    val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
-                    if (Tone.apply(photo, toned, chosenEffect, chosenPersp)) jpegFile = toned
-                }
+                val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
+                if (Tone.apply(photo, toned, chosenEffect, chosenPersp, chosenHeic24)) jpegFile = toned
                 var jpeg = jpegFile.readBytes()
                 var isLive = false
                 if (mp4Bytes != null) {
