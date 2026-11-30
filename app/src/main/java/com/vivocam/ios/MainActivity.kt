@@ -335,32 +335,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         btnFormatPill.setOnClickListener {
-            if (isRecording) return@setOnClickListener
             btnFormatPill.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            if (videoMode) {
-                videoHd60 = !videoHd60
-                updateFormatPillText()
-                savePreferences()
-                toast(if (videoHd60) "HD · 60fps (EIS + Effect + .5x, diproses real-time)" else "FHD · 30fps (1080p 24 Mbps, tanpa Effect)")
-                bind()
-            } else {
-                isHeicLabel = !isHeicLabel
-                updateFormatPillText()
-                savePreferences()
-                toast(if (isHeicLabel) "HEIC 24MP (Super-Res Detail & Hemat Memori)" else "JPEG MAX (100% Uncompressed Maximum Quality)")
-            }
+            isHeicLabel = !isHeicLabel
+            updateFormatPillText()
+            savePreferences()
+            toast(if (isHeicLabel) "HEIC 24MP (Super-Res Detail & Hemat Memori)" else "JPEG MAX (100% Uncompressed Maximum Quality)")
         }
 
         btnFlash.setOnClickListener { cycleFlash() }
         btnMenuDots.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
+        tabVideo.visibility = View.GONE
         tabPhoto.setOnClickListener {
-            if (isRecording) return@setOnClickListener
-            if (videoMode) setVideoMode(false) else toggleIos26Menu(targetSubPanel = 0)
-        }
-        tabVideo.setOnClickListener {
-            if (isRecording) return@setOnClickListener
-            tabVideo.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            setVideoMode(true)
+            toggleIos26Menu(targetSubPanel = 0)
         }
 
         // 0.5x Ultra-Wide Perspective Zoom Toggle button (.5)

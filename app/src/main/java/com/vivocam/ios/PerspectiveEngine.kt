@@ -182,4 +182,111 @@ object PerspectiveEngine {
         canvas.drawBitmapMesh(src, meshW, meshH, verts, 0, null, 0, paint)
         return dst
     }
+
+    /**
+     * Precomputes fixed-point (8-bit fractional) coordinate lookup tables for fast bilinear I420 warping.
+     */
+    @JvmStatic
+    fun buildPerspectiveMaps(
+        w: Int,
+        h: Int,
+        rotation: Int,
+        isFrontCamera: Boolean,
+        perspective: PerspectiveConfig
+    ): Pair<IntArray, IntArray> {
+        val mx = IntArray(w * h)
+        val my = IntArray(w * h)
+        val invW = 2f / (w - 1).coerceAtLeast(1)
+        val invH = 2f / (h - 1).coerceAtLeast(1)
+        val halfW = (w - 1) * 0.5f
+        val halfH = (h - 1) * 0.5f
+        val maxFixedX = ((w - 2) * 256).coerceAtLeast(0)
+        val maxFixedY = ((h - 2) * 256).coerceAtLeast(0)
+        for (y in 0 until h) {
+            val uny = y * invH - 1f
+            val row = y * w
+            for (x in 0 until w) {
+                val unx = x * invW - 1f
+                val (sxNorm, syNorm) = mapSensorNormalized(unx, uny, rotation, isFrontCamera, perspective)
+                val sx = ((sxNorm + 1f) * halfW * 256f).toInt().coerceIn(0, maxFixedX)
+                val sy = ((syNorm + 1f) * halfH * 256f).toInt().coerceIn(0, maxFixedY)
+                mx[row + x] = sx
+                my[row + x] = sy
+            }
+        }
+        return Pair(mx, my)
+    }
+
+    /**
+     * Applies precomputed fixed-point perspective warp to an I420 frame with full bilinear interpolation
+     * across Y, U, and V planes without memory allocation.
+     */
+    @JvmStatic
+    fun applyPrecomputedPerspectiveI420(
+        src: ByteArray,
+        dst: ByteArray,
+        w: Int,
+        h: Int,
+        mapX: IntArray,
+        mapY: IntArray
+    ) {
+        val ySize = w * h
+        // Y plane bilinear
+        for (i in 0 until ySize) {
+            val sxFixed = mapX[i]
+            val syFixed = mapY[i]
+            val xi = sxFixed shr 8
+            val yi = syFixed shr 8
+            val xf = sxFixed and 0xFF
+            val yf = syFixed and 0xFF
+            val xfInv = 256 - xf
+            val yfInv = 256 - yf
+            val r0 = yi * w + xi
+            val r1 = r0 + w
+            val v00 = src[r0].toInt() and 0xFF
+            val v01 = src[r0 + 1].toInt() and 0xFF
+            val v10 = src[r1].toInt() and 0xFF
+            val v11 = src[r1 + 1].toInt() and 0xFF
+            val top = v00 * xfInv + v01 * xf
+            val bot = v10 * xfInv + v11 * xf
+            dst[i] = ((top * yfInv + bot * yf + 32768) shr 16).toByte()
+        }
+
+        // U & V planes bilinear
+        val cw = w / 2
+        val ch = h / 2
+        val uvSize = cw * ch
+        val uOff = ySize
+        val vOff = ySize + uvSize
+        val maxCx = ((cw - 2) * 256).coerceAtLeast(0)
+        val maxCy = ((ch - 2) * 256).coerceAtLeast(0)
+
+        for (cy in 0 until ch) {
+            val fullRow = (cy * 2) * w
+            val cRow = cy * cw
+            for (cx in 0 until cw) {
+                val pIdx = fullRow + (cx * 2)
+                val sxFixed = (mapX[pIdx] shr 1).coerceIn(0, maxCx)
+                val syFixed = (mapY[pIdx] shr 1).coerceIn(0, maxCy)
+                val xi = sxFixed shr 8
+                val yi = syFixed shr 8
+                val xf = sxFixed and 0xFF
+                val yf = syFixed and 0xFF
+                val xfInv = 256 - xf
+                val yfInv = 256 - yf
+
+                val u0 = uOff + yi * cw + xi
+                val u1 = u0 + cw
+                val ut = (src[u0].toInt() and 0xFF) * xfInv + (src[u0 + 1].toInt() and 0xFF) * xf
+                val ub = (src[u1].toInt() and 0xFF) * xfInv + (src[u1 + 1].toInt() and 0xFF) * xf
+                dst[uOff + cRow + cx] = ((ut * yfInv + ub * yf + 32768) shr 16).toByte()
+
+                val v0 = vOff + yi * cw + xi
+                val v1 = v0 + cw
+                val vt = (src[v0].toInt() and 0xFF) * xfInv + (src[v0 + 1].toInt() and 0xFF) * xf
+                val vb = (src[v1].toInt() and 0xFF) * xfInv + (src[v1 + 1].toInt() and 0xFF) * xf
+                dst[vOff + cRow + cx] = ((vt * yfInv + vb * yf + 32768) shr 16).toByte()
+            }
+        }
+    }
 }
