@@ -13,12 +13,16 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Range
 import android.util.Size
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -35,7 +39,10 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -867,6 +874,30 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         f.addListener({ provider = f.get(); bind() }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun findLocked30FpsRange(facing: Int): Range<Int> {
+        try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val targetFacing = if (facing == CameraSelector.LENS_FACING_FRONT)
+                CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+            for (id in cm.cameraIdList) {
+                val chars = cm.getCameraCharacteristics(id)
+                if (chars.get(CameraCharacteristics.LENS_FACING) == targetFacing) {
+                    val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    if (ranges != null && ranges.isNotEmpty()) {
+                        // Prefer exact (30, 30) first so sensor never drops below 30fps in low light
+                        val exact30 = ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+                        if (exact30 != null) return exact30
+                        // Fallback: range with upper == 30 and highest lower bound
+                        val cap30 = ranges.filter { it.upper == 30 }.maxByOrNull { it.lower }
+                        if (cap30 != null) return cap30
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        return Range(30, 30)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun bind() {
         val p = provider ?: return
         if (isRecording) return
@@ -878,9 +909,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         if (videoMode && !videoHd60) { bindFhd(p, selector); return }
         val ratio = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-        val pv = Preview.Builder()
+        val fpsRange = findLocked30FpsRange(lensFacing)
+
+        val pvBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio).build())
-            .build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+        Camera2Interop.Extender(pvBuilder).setCaptureRequestOption(
+            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+        )
+        val pv = pvBuilder.build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+
         val ic = ImageCapture.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
                 .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build())
@@ -890,12 +927,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .build()
         imageCapture = ic
         try {
-            val an = ImageAnalysis.Builder()
+            val anBuilder = ImageAnalysis.Builder()
                 .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
                     .setResolutionStrategy(ResolutionStrategy(Size(720, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                .build()
+            Camera2Interop.Extender(anBuilder).setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
+            )
+            val an = anBuilder.build()
             an.setAnalyzer(analysisExec) { img ->
                 try {
                     live.onFrame(img)

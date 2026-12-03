@@ -8,19 +8,15 @@ import android.media.MediaMuxer
 import java.io.File
 
 /**
- * Locked 30.0 FPS Native Live Photo Video Encoder.
+ * Locked 30.000 FPS Stabilized Live Photo Video Encoder.
  *
- * Encodes native camera frames directly at locked 30.0 FPS without synthetic optical flow frame interpolation.
- *
- * Benefits:
- *  1. Ultra-fast processing: Direct hardware encoding completes in ~80ms on Helio P35 (no multi-second CPU wait).
- *  2. Natural flash capture: Preserves authentic flash lighting without optical-flow distortion, ghosting, or smearing.
- *  3. Accurate 1x real-time playback: Paced at exact 33.33ms intervals for natural motion dynamics.
- *  4. Edge-clean 0.5x Ultra-Wide: If 0.5x perspective is active, warps native frames directly using monotonic rational projection.
+ * Pipeline:
+ *  1) Applies iPhone Photographic Style / Effect in-place on raw frames.
+ *  2) Runs flash-immune Gimbal-Lock EIS + real-time 30.000 FPS pacing via `LiveStabilizer`.
+ *  3) Encodes exact 30.000 FPS H.264 MP4 (10 Mbps) with zero optical-flow morphing/ghosting,
+ *     zero 2x speed-up in dark/flash scenes, and single-pass 0.5x Ultra-Wide support.
  */
 object LiveEncoder {
-    private const val FRAME_INTERVAL_US = 33_333L // Exact 30.0 FPS (33.333 ms per frame)
-
     fun encode(
         rawFrames: MutableList<Frame>,
         w: Int,
@@ -43,26 +39,21 @@ object LiveEncoder {
                 Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma, effect)
             }
 
-            // 2) Map exact still photo presentation timestamp to locked 30fps timeline
+            // 2) Prepare flash-immune Gimbal-Lock EIS + real-time locked 30.000 FPS stream
             val rawDurationUs = ((rawFrames.last().ts - rawFrames.first().ts) / 1000L).coerceAtLeast(1L)
             val presRatio = (rawPresentationUs.toFloat() / rawDurationUs.toFloat()).coerceIn(0f, 1f)
-            val totalFrames = rawFrames.size
-            val lastPtsUs = (totalFrames - 1) * FRAME_INTERVAL_US
+            val stream = LiveStabilizer.prepareStabilized30FpsStream(
+                rawFrames, w, h, rotation, isFrontCamera, perspective
+            )
+            val totalFrames = stream.totalOutFrames
+            val lastPtsUs = stream.timestampUsAt(totalFrames - 1)
             val mappedPresentationUs = (lastPtsUs * presRatio).toLong()
 
-            // 3) Precompute 0.5x perspective lookup table if active
-            val (perspMapX, perspMapY) = if (perspective.isActive && w >= 64 && h >= 64) {
-                PerspectiveEngine.buildPerspectiveMaps(w, h, rotation, isFrontCamera, perspective)
-            } else {
-                Pair(null, null)
-            }
-            val warpScratch = if (perspMapX != null && perspMapY != null) ByteArray(w * h * 3 / 2) else null
-
-            // 4) Configure MediaCodec for locked 30 FPS H.264 hardware encoding
+            // 3) Configure MediaCodec for locked 30 FPS H.264 hardware encoding
             codec = MediaCodec.createEncoderByType("video/avc")
             val fmt = MediaFormat.createVideoFormat("video/avc", w, h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000) // 10 Mbps crisp high-definition
+                setInteger(MediaFormat.KEY_BIT_RATE, 10_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -84,14 +75,8 @@ object LiveEncoder {
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {
                         if (idx < totalFrames) {
-                            val rawData = rawFrames[idx].data
-                            val frameBytes = if (perspMapX != null && perspMapY != null && warpScratch != null) {
-                                PerspectiveEngine.applyPrecomputedPerspectiveI420(rawData, warpScratch, w, h, perspMapX, perspMapY)
-                                warpScratch
-                            } else {
-                                rawData
-                            }
-                            val ptsUs = idx * FRAME_INTERVAL_US
+                            val frameBytes = stream.getFrameBytesAt(idx)
+                            val ptsUs = stream.timestampUsAt(idx)
                             fill(codec.getInputImage(i)!!, frameBytes, w, h)
                             codec.queueInputBuffer(i, 0, w * h * 3 / 2, ptsUs, 0)
                             idx++
