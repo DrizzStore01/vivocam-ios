@@ -26,6 +26,7 @@ import android.util.Range
 import android.util.Size
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -381,7 +382,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             savePreferences()
             menuCircleLive.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             if (liveOn) showLiveBadgeBriefly()
-            toast(if (liveOn) "LIVE ON (60 FPS)" else "LIVE OFF")
+            toast(if (liveOn) "LIVE ON (30 FPS)" else "LIVE OFF")
             bind()
         }
         findViewById<View>(R.id.menuBtnTimer).setOnClickListener {
@@ -520,12 +521,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val frameH = when (aspectMode) {
-            1 -> screenH
+            1 -> (screenW * 16 / 9).coerceAtMost(screenH)
             2 -> screenW
             else -> screenW * 4 / 3
         }
         val topBarH = when (aspectMode) {
-            1 -> dp(0f).toInt()
+            1 -> ((screenH - frameH) / 2).coerceAtLeast(0)
             2 -> ((screenH - frameH) * 0.36f).toInt()
             else -> dp(68f).toInt()
         }
@@ -534,6 +535,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         topScrim.layoutParams = FrameLayout.LayoutParams(screenW, topBarH).apply { gravity = Gravity.TOP }
         bottomScrim.layoutParams = FrameLayout.LayoutParams(screenW, bottomScrimH).apply { gravity = Gravity.BOTTOM }
 
+        preview.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
         overlayView.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
         flashOverlay.layoutParams = FrameLayout.LayoutParams(screenW, frameH).apply { topMargin = topBarH }
 
@@ -568,6 +570,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         savePreferences()
         if (isRecording) stopRecording()
         sensorManager?.unregisterListener(this)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            onShutterClicked()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -798,8 +808,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         btnFlash.setImageResource(flashRes)
         menuIconFlash.setImageResource(flashRes)
         val flashActive = flashMode != ImageCapture.FLASH_MODE_OFF
-        btnFlash.setColorFilter(if (flashActive) yellow else white)
-        menuIconFlash.setColorFilter(if (flashActive) yellow else white)
+        if (flashMode == ImageCapture.FLASH_MODE_AUTO) {
+            btnFlash.clearColorFilter()
+            menuIconFlash.clearColorFilter()
+        } else {
+            val fColor = if (flashActive) yellow else white
+            btnFlash.setColorFilter(fColor)
+            menuIconFlash.setColorFilter(fColor)
+        }
         menuCircleFlash.setBackgroundResource(if (flashActive) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
         menuTxtFlash.text = when (flashMode) {
             ImageCapture.FLASH_MODE_ON -> "FLASH ON"
@@ -1060,7 +1076,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val pv = previewUseCase
         val factory = if (pv != null) SurfaceOrientedMeteringPointFactory(preview.width.toFloat(), preview.height.toFloat(), pv)
                       else SurfaceOrientedMeteringPointFactory(1f, 1f)
-        val pt = factory.createPoint(clampedX, clampedY + overlayView.y)
+        val pt = factory.createPoint(clampedX, clampedY)
         c.cameraControl.startFocusAndMetering(
             FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
                 .setAutoCancelDuration(4, TimeUnit.SECONDS).build())
@@ -1326,6 +1342,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val chosenEffect = currentEffect
         val chosenPersp = currentPerspective
         val chosenHeic24 = isHeicLabel
+        val chosenAspect = aspectMode
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         procExec.execute {
             val temps = ArrayList<File>()
@@ -1349,7 +1366,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 var jpegFile = photo
                 val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
-                if (Tone.apply(photo, toned, chosenEffect, chosenPersp, chosenHeic24)) jpegFile = toned
+                if (Tone.apply(photo, toned, chosenEffect, chosenPersp, chosenHeic24, chosenAspect)) jpegFile = toned
                 var jpeg = jpegFile.readBytes()
                 var isLive = false
                 if (mp4Bytes != null) {

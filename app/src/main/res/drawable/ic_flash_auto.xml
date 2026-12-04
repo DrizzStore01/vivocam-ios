@@ -1,3 +1,17 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFF" android:pathData="M13.2,4.5L7.5,12.8h4.2l-0.9,6.7 5.7,-8.3h-4.2z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Apple SF Symbols bolt.badge.a.fill -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12.4,3.4L6.2,12.2h4.2l-1.0,7.2 6.0,-8.6h-4.2z"/>
+    <path
+        android:fillColor="#FFD60A"
+        android:pathData="M18.2,13.4m-3.8,0a3.8,3.8 0,1 1,7.6 0a3.8,3.8 0,1 1,-7.6 0"/>
+    <path
+        android:strokeColor="#000000"
+        android:strokeWidth="1.25"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M16.7,15.1L18.2,11.6L19.7,15.1M17.1,14.1h2.2"/>
 </vector>

@@ -171,7 +171,8 @@ object Tone {
         dst: File,
         fx: IosEffect = IosEffect.STANDARD,
         perspective: PerspectiveConfig = PerspectiveConfig.NONE,
-        isHeic24Mode: Boolean = true
+        isHeic24Mode: Boolean = true,
+        aspectMode: Int = 0
     ): Boolean {
         var bmp: Bitmap? = null
         try {
@@ -292,28 +293,64 @@ object Tone {
                 } finally { pool.shutdown() }
             }
 
-            // Apply 0.5x Ultra-Wide / Perspective Warp to the JPEG in portrait orientation if active
+            // Apply Aspect Ratio crop (16:9 / 1:1) and/or 0.5x Ultra-Wide Perspective Warp in portrait orientation
             var outBmp: Bitmap = full
             var clearExifOrientation = false
-            if (perspective.isActive) {
+            if (perspective.isActive || aspectMode != 0) {
                 val rotDeg = when (exifOrient) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> 90
                     ExifInterface.ORIENTATION_ROTATE_180 -> 180
                     ExifInterface.ORIENTATION_ROTATE_270 -> 270
                     else -> 0
                 }
-                val portraitBmp = if (rotDeg != 0) {
+                var portraitBmp = if (rotDeg != 0) {
                     val m = android.graphics.Matrix().apply { postRotate(rotDeg.toFloat()) }
                     Bitmap.createBitmap(full, 0, 0, full.width, full.height, m, true).also {
                         if (it != full) { full.recycle(); bmp = it }
                     }
                 } else full
-                val warped = PerspectiveEngine.warpPortraitBitmap(portraitBmp, perspective)
-                if (warped != portraitBmp) {
-                    portraitBmp.recycle()
-                    bmp = warped
+
+                if (aspectMode == 1 || aspectMode == 2) {
+                    val pw = portraitBmp.width
+                    val ph = portraitBmp.height
+                    val targetW: Int
+                    val targetH: Int
+                    if (aspectMode == 2) {
+                        val side = minOf(pw, ph)
+                        targetW = side
+                        targetH = side
+                    } else {
+                        // 16:9 vertical (9:16 portrait)
+                        if (pw * 16 > ph * 9) {
+                            targetH = ph
+                            targetW = (ph * 9 / 16).coerceAtLeast(1)
+                        } else {
+                            targetW = pw
+                            targetH = (pw * 16 / 9).coerceAtLeast(1)
+                        }
+                    }
+                    if (targetW < pw || targetH < ph) {
+                        val x0 = ((pw - targetW) / 2).coerceAtLeast(0)
+                        val y0 = ((ph - targetH) / 2).coerceAtLeast(0)
+                        val cropped = Bitmap.createBitmap(portraitBmp, x0, y0, targetW, targetH)
+                        if (cropped != portraitBmp) {
+                            portraitBmp.recycle()
+                            portraitBmp = cropped
+                            bmp = cropped
+                        }
+                    }
                 }
-                outBmp = warped
+
+                if (perspective.isActive) {
+                    val warped = PerspectiveEngine.warpPortraitBitmap(portraitBmp, perspective)
+                    if (warped != portraitBmp) {
+                        portraitBmp.recycle()
+                        bmp = warped
+                    }
+                    outBmp = warped
+                } else {
+                    outBmp = portraitBmp
+                }
                 clearExifOrientation = rotDeg != 0
             }
 
