@@ -38,6 +38,11 @@ class CameraOverlayView @JvmOverloads constructor(
     /** Normalized exposure compensation in -1f..+1f */
     var evNorm: Float = 0f
 
+    /** Flat-lay top-down dual crosshairs state */
+    var flatActive: Boolean = false
+    var flatDx: Float = 0f
+    var flatDy: Float = 0f
+
     private val dp = resources.displayMetrics.density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -107,6 +112,27 @@ class CameraOverlayView @JvmOverloads constructor(
                 canvas.rotate(-rollDeg, cx, cy)
                 canvas.drawLine(cx - innerGap + 2f * dp, cy, cx + innerGap - 2f * dp, cy, p)
                 canvas.restore()
+            }
+        }
+
+        // 2b) iOS Flat-Lay Top-Down Dual Crosshairs (when phone points straight down/up)
+        if (flatActive) {
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val ox = (flatDx * 22f * dp).coerceIn(-28f * dp, 28f * dp)
+            val oy = (flatDy * 22f * dp).coerceIn(-28f * dp, 28f * dp)
+            val aligned = abs(flatDx) < 0.28f && abs(flatDy) < 0.28f
+            val cSize = 11f * dp
+            if (aligned) {
+                canvas.drawLine(cx - cSize, cy, cx + cSize, cy, levelYellowPaint)
+                canvas.drawLine(cx, cy - cSize, cx, cy + cSize, levelYellowPaint)
+            } else {
+                // Fixed target cross (white)
+                canvas.drawLine(cx - cSize, cy, cx + cSize, cy, levelWhitePaint)
+                canvas.drawLine(cx, cy - cSize, cx, cy + cSize, levelWhitePaint)
+                // Floating gravity cross (yellow)
+                canvas.drawLine(cx + ox - cSize * 0.85f, cy + oy, cx + ox + cSize * 0.85f, cy + oy, levelYellowPaint)
+                canvas.drawLine(cx + ox, cy + oy - cSize * 0.85f, cx + ox, cy + oy + cSize * 0.85f, levelYellowPaint)
             }
         }
 

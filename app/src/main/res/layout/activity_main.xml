@@ -70,22 +70,54 @@
                 android:textSize="8.5sp" android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Top-Right Combined Liquid Glass Capsule: Flash Icon + 6-Dot Pop-Out Menu Icon -->
+        <!-- Top-Right Combined Liquid Glass Capsule: Live Icon + Flash Icon + 6-Dot Pop-Out Menu Icon -->
         <LinearLayout android:id="@+id/topRightCapsule"
             android:layout_width="wrap_content" android:layout_height="34dp"
             android:layout_gravity="center_vertical|end"
             android:background="@drawable/liquid_glass_pill"
             android:gravity="center_vertical" android:orientation="horizontal"
             android:paddingHorizontal="6dp">
+            <ImageView android:id="@+id/btnLiveTop"
+                android:layout_width="30dp" android:layout_height="30dp"
+                android:padding="4dp" android:src="@drawable/ic_live_ios26" />
             <ImageView android:id="@+id/btnFlash"
-                android:layout_width="32dp" android:layout_height="30dp"
+                android:layout_width="30dp" android:layout_height="30dp"
+                android:layout_marginStart="2dp"
                 android:padding="5dp" android:src="@drawable/ic_flash_off" />
             <ImageView android:id="@+id/btnMenuDots"
-                android:layout_width="32dp" android:layout_height="30dp"
+                android:layout_width="30dp" android:layout_height="30dp"
                 android:layout_marginStart="2dp"
                 android:padding="5dp" android:src="@drawable/ic_six_dots" />
         </LinearLayout>
     </FrameLayout>
+
+    <!-- AI Scene / AE-AF Lock / Portrait f-stop Status Pills -->
+    <TextView android:id="@+id/sceneBadge"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal" android:layout_marginTop="72dp"
+        android:visibility="gone"
+        android:textColor="#FFD60A" android:textSize="11sp" android:textStyle="bold"
+        android:letterSpacing="0.06"
+        android:background="@drawable/liquid_glass_pill"
+        android:paddingHorizontal="12dp" android:paddingVertical="4dp" />
+
+    <TextView android:id="@+id/fStopBadge"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|end" android:layout_marginTop="72dp" android:layout_marginEnd="16dp"
+        android:visibility="gone"
+        android:text="f/2.8" android:textColor="#FFD60A" android:textSize="11.5sp" android:textStyle="bold"
+        android:background="@drawable/liquid_glass_pill"
+        android:paddingHorizontal="12dp" android:paddingVertical="4dp" />
+
+    <!-- AI QR / Live Link Action Pill -->
+    <TextView android:id="@+id/qrActionPill"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:visibility="gone"
+        android:textColor="#000000" android:textSize="12sp" android:textStyle="bold"
+        android:background="@drawable/effect_card_selected"
+        android:backgroundTint="#FFD60A"
+        android:paddingHorizontal="14dp" android:paddingVertical="6dp" />
 
     <!-- 6) iOS 26 Floating Zoom Toggles: .5 | 1x | 2 | 4 (Exact 4-circle layout from iOS 26 screenshot 1!) -->
     <LinearLayout android:id="@+id/zoomRow" android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -132,7 +164,7 @@
                     android:scaleType="centerCrop" />
             </FrameLayout>
 
-            <!-- iOS 26 Two-Tab Mode Switcher Pill ("VIDEO" | "PHOTO") -->
+            <!-- iOS 26 Two-Tab Mode Switcher Pill ("PORTRAIT" | "PHOTO") -->
             <LinearLayout android:id="@+id/modePill"
                 android:layout_width="wrap_content" android:layout_height="38dp"
                 android:layout_gravity="center"
@@ -141,9 +173,8 @@
                 android:padding="3dp">
                 <TextView android:id="@+id/tabVideo"
                     android:layout_width="wrap_content" android:layout_height="match_parent"
-                    android:gravity="center" android:paddingHorizontal="18dp"
-                    android:text="VIDEO" android:textColor="#E6FFFFFF"
-                    android:visibility="gone"
+                    android:gravity="center" android:paddingHorizontal="16dp"
+                    android:text="PORTRAIT" android:textColor="#E6FFFFFF"
                     android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.06" />
                 <TextView android:id="@+id/tabPhoto"
                     android:layout_width="wrap_content" android:layout_height="match_parent"

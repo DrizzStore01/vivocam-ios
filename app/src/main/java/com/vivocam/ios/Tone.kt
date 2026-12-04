@@ -172,7 +172,10 @@ object Tone {
         fx: IosEffect = IosEffect.STANDARD,
         perspective: PerspectiveConfig = PerspectiveConfig.NONE,
         isHeic24Mode: Boolean = true,
-        aspectMode: Int = 0
+        aspectMode: Int = 0,
+        scene: AiScene = AiScene.AUTO,
+        isPortraitMode: Boolean = false,
+        portraitFStop: Float = 2.8f
     ): Boolean {
         var bmp: Bitmap? = null
         try {
@@ -217,7 +220,10 @@ object Tone {
                 }
                 val tLut = buildToneLut(fx)
                 val finalGrid = grid
-                val effClarity = fx.clarity + modeClarityBoost
+                val effClarity = fx.clarity + modeClarityBoost + if (scene.isNight) 0.04f else 0f
+                val sceneSat = if (fx == IosEffect.ORIGINAL) 1.0f else scene.extraSat
+                val sceneCrShift = if (fx == IosEffect.ORIGINAL) 0f else scene.extraWarmCr
+                val nightLift = if (scene.isNight) scene.extraShadowLift * 255f else 0f
 
                 val pool = Executors.newFixedThreadPool(3)
                 try {
@@ -264,14 +270,15 @@ object Tone {
                                         val lRatio = if (l2 > 1f) mappedL / l2 else 1f
                                         r *= lRatio; g *= lRatio; b *= lRatio
 
-                                        val s = fx.sat + (fx.satSkin - fx.sat) * sk
+                                        val s = (fx.sat + (fx.satSkin - fx.sat) * sk) * sceneSat
                                         r = mappedL + (r - mappedL) * s
                                         g = mappedL + (g - mappedL) * s
                                         b = mappedL + (b - mappedL) * s
 
-                                        r = r * fx.gainR + fx.shiftCr * 1.35f
-                                        g = g * fx.gainG - fx.shiftCb * 0.32f - fx.shiftCr * 0.65f
-                                        b = b * fx.gainB + fx.shiftCb * 1.72f
+                                        val totalCr = fx.shiftCr + sceneCrShift * (1f - 0.65f * sk)
+                                        r = r * fx.gainR + totalCr * 1.35f + nightLift
+                                        g = g * fx.gainG - fx.shiftCb * 0.32f - totalCr * 0.65f + nightLift
+                                        b = b * fx.gainB + fx.shiftCb * 1.72f + nightLift
 
                                         if (sk > 0f) {
                                             val br = 1f + 0.03f * sk
@@ -293,10 +300,10 @@ object Tone {
                 } finally { pool.shutdown() }
             }
 
-            // Apply Aspect Ratio crop (16:9 / 1:1) and/or 0.5x Ultra-Wide Perspective Warp in portrait orientation
+            // Apply Aspect Ratio crop (16:9 / 1:1), AI Portrait Bokeh, and/or 0.5x Ultra-Wide Perspective Warp in portrait orientation
             var outBmp: Bitmap = full
             var clearExifOrientation = false
-            if (perspective.isActive || aspectMode != 0) {
+            if (perspective.isActive || aspectMode != 0 || isPortraitMode) {
                 val rotDeg = when (exifOrient) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> 90
                     ExifInterface.ORIENTATION_ROTATE_180 -> 180
@@ -338,6 +345,15 @@ object Tone {
                             portraitBmp = cropped
                             bmp = cropped
                         }
+                    }
+                }
+
+                if (isPortraitMode) {
+                    val bokeh = PortraitEngine.applyPortraitBokeh(portraitBmp, portraitFStop)
+                    if (bokeh != portraitBmp) {
+                        portraitBmp.recycle()
+                        portraitBmp = bokeh
+                        bmp = bokeh
                     }
                 }
 
