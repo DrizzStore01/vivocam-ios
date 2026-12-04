@@ -26,7 +26,9 @@ object LiveEncoder {
         effect: IosEffect = IosEffect.STANDARD,
         rawPresentationUs: Long = 0L,
         isFrontCamera: Boolean = false,
-        perspective: PerspectiveConfig = PerspectiveConfig.NONE
+        perspective: PerspectiveConfig = PerspectiveConfig.NONE,
+        toneOffset: Float = 0f,
+        warmOffset: Float = 0f
     ): Long {
         if (rawFrames.size < 4) return -1L
         var codec: MediaCodec? = null
@@ -34,9 +36,9 @@ object LiveEncoder {
         var started = false
         try {
             // 1) Apply selected iPhone Photographic Style / Effect in-place on the native frames
-            if (effect != IosEffect.ORIGINAL) {
+            if (effect != IosEffect.ORIGINAL || kotlin.math.abs(toneOffset) >= 0.02f || kotlin.math.abs(warmOffset) >= 0.02f) {
                 val clipLuma = rawFrames.sumOf { it.luma } / rawFrames.size
-                Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma, effect)
+                Tone.applyYuvI420Clip(rawFrames, w, h, clipLuma, effect, toneOffset, warmOffset)
             }
 
             // 2) Prepare flash-immune Gimbal-Lock EIS + real-time locked 30.000 FPS stream

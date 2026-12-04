@@ -22,9 +22,9 @@ import javax.microedition.khronos.opengles.GL10
  *
  * Renders the full-resolution CameraX Preview SurfaceTexture directly on the GPU
  * (PowerVR GE8320 on Vivo Y15s) with:
- *  - Real-time iPhone Photographic Style & Tone Curves (zero CPU pixel loop, zero Bitmap churn)
+ *  - Real-time iPhone Photographic Styles + 2D Pad (Tone & Warmth) + AI Scene tuning
  *  - Real-time 0.5x Ultra-Wide Rational Projection & 2D Keystone Perspective Warp
- *  - Full native preview sharpness (no 360x270 downscaling) at < 1ms per frame
+ *  - Real-time Live Portrait Bokeh (9-tap circular optical blur driven by ML Kit mask texture)
  */
 class CameraGlPreviewView @JvmOverloads constructor(
     context: Context,
@@ -32,16 +32,49 @@ class CameraGlPreviewView @JvmOverloads constructor(
 ) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer {
 
     @Volatile var effect: IosEffect = IosEffect.STANDARD
-        set(value) {
-            field = value
-            requestRender()
-        }
+        set(value) { field = value; requestRender() }
 
     @Volatile var perspective: PerspectiveConfig = PerspectiveConfig.NONE
-        set(value) {
-            field = value
-            requestRender()
+        set(value) { field = value; requestRender() }
+
+    @Volatile var styleToneOffset: Float = 0f
+        set(value) { field = value; requestRender() }
+
+    @Volatile var styleWarmOffset: Float = 0f
+        set(value) { field = value; requestRender() }
+
+    @Volatile var aiScene: AiScene = AiScene.AUTO
+        set(value) { field = value; requestRender() }
+
+    @Volatile var portraitActive: Boolean = false
+        set(value) { field = value; requestRender() }
+
+    @Volatile var portraitFStop: Float = 2.8f
+        set(value) { field = value; requestRender() }
+
+    private val maskLock = Object()
+    private var pendingMaskBytes: ByteBuffer? = null
+    private var pendingMaskW = 0
+    private var pendingMaskH = 0
+    private var hasValidMask = false
+
+    fun updatePortraitMask(bytes: ByteArray, w: Int, h: Int) {
+        val buf = ByteBuffer.allocateDirect(bytes.size).put(bytes).apply { position(0) }
+        synchronized(maskLock) {
+            pendingMaskBytes = buf
+            pendingMaskW = w
+            pendingMaskH = h
         }
+        requestRender()
+    }
+
+    fun clearPortraitMask() {
+        synchronized(maskLock) {
+            pendingMaskBytes = null
+            hasValidMask = false
+        }
+        requestRender()
+    }
 
     private val glExecutor = Executor { runnable -> queueEvent(runnable) }
 
@@ -54,6 +87,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
     private var glReady = false
     private var program = 0
     private var oesTexId = 0
+    private var maskTexId = 0
     private var activeSurfaceTexture: SurfaceTexture? = null
     private var activeSurface: Surface? = null
     private var frameAvailable = false
@@ -68,12 +102,15 @@ class CameraGlPreviewView @JvmOverloads constructor(
 
     // Shader attribute & uniform locations
     private var aPosLoc = 0
+    private var uTextureLoc = 0
+    private var uMaskTexLoc = 0
     private var uTexMatrixLoc = 0
     private var uCropScaleLoc = 0
     private var uPerspActiveLoc = 0
     private var uWide05Loc = 0
     private var uKvLoc = 0
     private var uKhLoc = 0
+    private var uPortraitBlurLoc = 0
     private var uOriginalLoc = 0
     private var uMonoLoc = 0
     private var uMidGammaLoc = 0
@@ -84,7 +121,6 @@ class CameraGlPreviewView @JvmOverloads constructor(
     private var uShiftCbLoc = 0
     private var uShiftCrLoc = 0
 
-    // Full-screen quad vertices (x, y in -1..1)
     private val quadBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(8 * 4)
         .order(ByteOrder.nativeOrder())
@@ -106,12 +142,15 @@ class CameraGlPreviewView @JvmOverloads constructor(
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         aPosLoc = GLES20.glGetAttribLocation(program, "aPos")
+        uTextureLoc = GLES20.glGetUniformLocation(program, "uTexture")
+        uMaskTexLoc = GLES20.glGetUniformLocation(program, "uMaskTex")
         uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
         uCropScaleLoc = GLES20.glGetUniformLocation(program, "uCropScale")
         uPerspActiveLoc = GLES20.glGetUniformLocation(program, "uPerspActive")
         uWide05Loc = GLES20.glGetUniformLocation(program, "uWide05")
         uKvLoc = GLES20.glGetUniformLocation(program, "uKv")
         uKhLoc = GLES20.glGetUniformLocation(program, "uKh")
+        uPortraitBlurLoc = GLES20.glGetUniformLocation(program, "uPortraitBlur")
         uOriginalLoc = GLES20.glGetUniformLocation(program, "uOriginal")
         uMonoLoc = GLES20.glGetUniformLocation(program, "uMono")
         uMidGammaLoc = GLES20.glGetUniformLocation(program, "uMidGamma")
@@ -122,14 +161,21 @@ class CameraGlPreviewView @JvmOverloads constructor(
         uShiftCbLoc = GLES20.glGetUniformLocation(program, "uShiftCb")
         uShiftCrLoc = GLES20.glGetUniformLocation(program, "uShiftCr")
 
-        val tex = IntArray(1)
-        GLES20.glGenTextures(1, tex, 0)
+        val tex = IntArray(2)
+        GLES20.glGenTextures(2, tex, 0)
         oesTexId = tex[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        maskTexId = tex[1]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         glReady = true
     }
 
@@ -187,9 +233,27 @@ class CameraGlPreviewView @JvmOverloads constructor(
             frameAvailable = false
         }
 
+        // Upload latest ML Kit portrait segmentation mask if available
+        var maskBuf: ByteBuffer? = null
+        var mw = 0; var mh = 0
+        synchronized(maskLock) {
+            if (pendingMaskBytes != null) {
+                maskBuf = pendingMaskBytes
+                mw = pendingMaskW
+                mh = pendingMaskH
+                pendingMaskBytes = null
+                hasValidMask = true
+            }
+        }
+        if (maskBuf != null && mw > 0 && mh > 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, mw, mh, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, maskBuf)
+        }
+
         GLES20.glUseProgram(program)
 
-        // Compute FILL_CENTER crop scale so 4:3 camera fills full screen without stretching
         val rotated = (sensorRotation % 180) != 0
         val portraitCamW = if (rotated) camBufH else camBufW
         val portraitCamH = if (rotated) camBufW else camBufH
@@ -207,19 +271,39 @@ class CameraGlPreviewView @JvmOverloads constructor(
         GLES20.glUniform1f(uKvLoc, p.vert.coerceIn(-1f, 1f) * 0.30f)
         GLES20.glUniform1f(uKhLoc, p.horiz.coerceIn(-1f, 1f) * 0.30f)
 
+        // Live Portrait Bokeh strength based on f-stop
+        val blurRadiusUv = if (portraitActive && hasValidMask) {
+            val factor = ((11f - portraitFStop.coerceIn(1.4f, 16f)) / 9.6f).coerceIn(0.10f, 1.0f)
+            0.004f + factor * 0.016f
+        } else 0f
+        GLES20.glUniform1f(uPortraitBlurLoc, blurRadiusUv)
+
         val fx = effect
-        GLES20.glUniform1f(uOriginalLoc, if (fx == IosEffect.ORIGINAL) 1f else 0f)
+        val sc = aiScene
+        val toneOff = styleToneOffset.coerceIn(-1f, 1f)
+        val warmOff = styleWarmOffset.coerceIn(-1f, 1f)
+        val effGamma = (fx.midGamma - toneOff * 0.16f).coerceIn(0.68f, 1.35f)
+        val effContrast = (fx.contrast - toneOff * 0.18f).coerceIn(0f, 0.90f)
+        val effShadowLift = (fx.shadowLift + sc.extraShadowLift + (if (toneOff > 0f) toneOff * 0.025f else 0f)).coerceIn(0f, 0.12f)
+        val isOrig = fx == IosEffect.ORIGINAL && kotlin.math.abs(toneOff) < 0.02f && kotlin.math.abs(warmOff) < 0.02f && !sc.isNight
+
+        GLES20.glUniform1f(uOriginalLoc, if (isOrig) 1f else 0f)
         GLES20.glUniform1f(uMonoLoc, if (fx.mono) 1f else 0f)
-        GLES20.glUniform1f(uMidGammaLoc, fx.midGamma)
-        GLES20.glUniform1f(uContrastLoc, fx.contrast)
-        GLES20.glUniform1f(uShadowLiftLoc, fx.shadowLift)
-        GLES20.glUniform1f(uSatLoc, fx.sat)
+        GLES20.glUniform1f(uMidGammaLoc, effGamma)
+        GLES20.glUniform1f(uContrastLoc, effContrast)
+        GLES20.glUniform1f(uShadowLiftLoc, effShadowLift)
+        GLES20.glUniform1f(uSatLoc, (fx.sat * sc.extraSat).coerceIn(0f, 2f))
         GLES20.glUniform1f(uSatSkinLoc, fx.satSkin)
-        GLES20.glUniform1f(uShiftCbLoc, fx.shiftCb / 255f)
-        GLES20.glUniform1f(uShiftCrLoc, fx.shiftCr / 255f)
+        GLES20.glUniform1f(uShiftCbLoc, (fx.shiftCb - warmOff * 12f) / 255f)
+        GLES20.glUniform1f(uShiftCrLoc, (fx.shiftCr + sc.extraWarmCr + warmOff * 11f) / 255f)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glUniform1i(uTextureLoc, 0)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glUniform1i(uMaskTexLoc, 1)
 
         quadBuffer.position(0)
         GLES20.glEnableVertexAttribArray(aPosLoc)
@@ -251,8 +335,6 @@ class CameraGlPreviewView @JvmOverloads constructor(
             varying vec2 vPortraitPos;
             void main() {
                 gl_Position = vec4(aPos, 0.0, 1.0);
-                // aPos.y = +1 is TOP, -1 is BOTTOM.
-                // PerspectiveEngine expects y = -1 at TOP, +1 at BOTTOM.
                 vPortraitPos = vec2(aPos.x, -aPos.y);
             }
         """
@@ -262,6 +344,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
             precision mediump float;
 
             uniform samplerExternalOES uTexture;
+            uniform sampler2D uMaskTex;
             uniform mat4 uTexMatrix;
             uniform vec2 uCropScale;
 
@@ -269,6 +352,7 @@ class CameraGlPreviewView @JvmOverloads constructor(
             uniform float uWide05;
             uniform float uKv;
             uniform float uKh;
+            uniform float uPortraitBlur;
 
             uniform float uOriginal;
             uniform float uMono;
@@ -304,12 +388,33 @@ class CameraGlPreviewView @JvmOverloads constructor(
                     }
                 }
 
-                // Map portrait (-1..1, y=-1 top) -> upright GL UV (0..1, v=1 top)
-                vec2 uv = vec2(x * 0.5 + 0.5, 0.5 - y * 0.5);
-                uv = (uv - 0.5) * uCropScale + 0.5;
+                // Portrait UV (0..1, v=1 top, v=0 bottom)
+                vec2 uvBase = vec2(x * 0.5 + 0.5, 0.5 - y * 0.5);
+                vec2 uv = (uvBase - 0.5) * uCropScale + 0.5;
                 vec2 texCoord = (uTexMatrix * vec4(uv, 0.0, 1.0)).xy;
 
                 vec4 sampleColor = texture2D(uTexture, texCoord);
+
+                // Live GPU Portrait Bokeh (9-tap circular disk blur on background pixels)
+                if (uPortraitBlur > 0.0005) {
+                    vec2 maskUv = vec2(uv.x, 1.0 - uv.y);
+                    float fgAlpha = texture2D(uMaskTex, maskUv).r;
+                    if (fgAlpha < 0.94) {
+                        float r = uPortraitBlur * (1.0 - fgAlpha);
+                        vec3 blurSum = sampleColor.rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2( r,  0.0), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2(-r,  0.0), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2(0.0,  r), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2(0.0, -r), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        float d = r * 0.707;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2( d,  d), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2(-d,  d), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2( d, -d), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        blurSum += texture2D(uTexture, (uTexMatrix * vec4(clamp(uv + vec2(-d, -d), 0.0, 1.0), 0.0, 1.0)).xy).rgb;
+                        sampleColor.rgb = mix(blurSum / 9.0, sampleColor.rgb, fgAlpha);
+                    }
+                }
+
                 if (uOriginal > 0.5) {
                     gl_FragColor = sampleColor;
                     return;

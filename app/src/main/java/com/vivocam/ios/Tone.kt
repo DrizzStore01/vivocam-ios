@@ -136,16 +136,19 @@ enum class IosEffect(
 }
 
 object Tone {
-    private fun toneCurve(x0: Float, fx: IosEffect): Float {
+    private fun toneCurve(x0: Float, fx: IosEffect, toneOff: Float = 0f): Float {
         val x = x0.coerceIn(0f, 1f)
-        val a = x.pow(fx.midGamma)
+        val effGamma = (fx.midGamma - toneOff * 0.16f).coerceIn(0.68f, 1.35f)
+        val effContrast = (fx.contrast - toneOff * 0.18f).coerceIn(0f, 0.90f)
+        val effLift = (fx.shadowLift + (if (toneOff > 0f) toneOff * 0.025f else 0f)).coerceIn(0f, 0.12f)
+        val a = x.pow(effGamma)
         val s = a * a * (3f - 2f * a)
-        val b = a + fx.contrast * (s - a)
-        return (fx.shadowLift + b * (1f - fx.shadowLift)).coerceIn(0f, 1f)
+        val b = a + effContrast * (s - a)
+        return (effLift + b * (1f - effLift)).coerceIn(0f, 1f)
     }
 
-    private fun buildToneLut(fx: IosEffect) = IntArray(256) {
-        (toneCurve(it / 255f, fx) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    private fun buildToneLut(fx: IosEffect, toneOff: Float = 0f) = IntArray(256) {
+        (toneCurve(it / 255f, fx, toneOff) * 255f + 0.5f).toInt().coerceIn(0, 255)
     }
 
     private fun boxBlur(g: FloatArray, w: Int, h: Int): FloatArray {
@@ -175,7 +178,9 @@ object Tone {
         aspectMode: Int = 0,
         scene: AiScene = AiScene.AUTO,
         isPortraitMode: Boolean = false,
-        portraitFStop: Float = 2.8f
+        portraitFStop: Float = 2.8f,
+        toneOffset: Float = 0f,
+        warmOffset: Float = 0f
     ): Boolean {
         var bmp: Bitmap? = null
         try {
@@ -218,12 +223,14 @@ object Tone {
                     val i = minOf(g.toInt(), maxOf(gw - 2, 0))
                     xi[x] = i; xf[x] = g - i
                 }
-                val tLut = buildToneLut(fx)
+                val tLut = buildToneLut(fx, toneOffset)
                 val finalGrid = grid
                 val effClarity = fx.clarity + modeClarityBoost + if (scene.isNight) 0.04f else 0f
                 val sceneSat = if (fx == IosEffect.ORIGINAL) 1.0f else scene.extraSat
                 val sceneCrShift = if (fx == IosEffect.ORIGINAL) 0f else scene.extraWarmCr
                 val nightLift = if (scene.isNight) scene.extraShadowLift * 255f else 0f
+                val padCbShift = -warmOffset * 12f
+                val padCrShift = warmOffset * 11f
 
                 val pool = Executors.newFixedThreadPool(3)
                 try {
@@ -275,10 +282,11 @@ object Tone {
                                         g = mappedL + (g - mappedL) * s
                                         b = mappedL + (b - mappedL) * s
 
-                                        val totalCr = fx.shiftCr + sceneCrShift * (1f - 0.65f * sk)
+                                        val totalCb = fx.shiftCb + padCbShift * (1f - 0.5f * sk)
+                                        val totalCr = fx.shiftCr + (sceneCrShift + padCrShift) * (1f - 0.65f * sk)
                                         r = r * fx.gainR + totalCr * 1.35f + nightLift
-                                        g = g * fx.gainG - fx.shiftCb * 0.32f - totalCr * 0.65f + nightLift
-                                        b = b * fx.gainB + fx.shiftCb * 1.72f + nightLift
+                                        g = g * fx.gainG - totalCb * 0.32f - totalCr * 0.65f + nightLift
+                                        b = b * fx.gainB + totalCb * 1.72f + nightLift
 
                                         if (sk > 0f) {
                                             val br = 1f + 0.03f * sk
@@ -424,21 +432,31 @@ object Tone {
     /**
      * Fast in-place iPhone Photographic Style + low-light shadow lift for an entire I420 video clip.
      */
-    fun applyYuvI420Clip(frames: List<Frame>, w: Int, h: Int, clipAvgLuma: Int, fx: IosEffect = IosEffect.STANDARD) {
-        if (fx == IosEffect.ORIGINAL) return
+    fun applyYuvI420Clip(
+        frames: List<Frame>,
+        w: Int,
+        h: Int,
+        clipAvgLuma: Int,
+        fx: IosEffect = IosEffect.STANDARD,
+        toneOffset: Float = 0f,
+        warmOffset: Float = 0f
+    ) {
+        if (fx == IosEffect.ORIGINAL && kotlin.math.abs(toneOffset) < 0.02f && kotlin.math.abs(warmOffset) < 0.02f) return
         val ySize = w * h
         val uvSize = (w / 2) * (h / 2)
         val uOff = ySize
         val vOff = ySize + uvSize
 
-        val baseGamma = fx.midGamma
-        val darkBoost = if (clipAvgLuma < 75) (baseGamma - 0.16f * (1f - clipAvgLuma / 75f)).coerceIn(0.74f, baseGamma) else baseGamma
+        val baseGamma = (fx.midGamma - toneOffset * 0.16f).coerceIn(0.68f, 1.35f)
+        val effContrast = (fx.contrast - toneOffset * 0.18f).coerceIn(0f, 0.90f)
+        val effLift = (fx.shadowLift + (if (toneOffset > 0f) toneOffset * 0.025f else 0f)).coerceIn(0f, 0.12f)
+        val darkBoost = if (clipAvgLuma < 75) (baseGamma - 0.16f * (1f - clipAvgLuma / 75f)).coerceIn(0.70f, baseGamma) else baseGamma
         val yLut = IntArray(256) { i ->
             val x = (i / 255f).coerceIn(0f, 1f)
             val a = x.pow(darkBoost)
             val s = a * a * (3 - 2 * a)
-            val b = a + fx.contrast * (s - a)
-            val lifted = (fx.shadowLift + b * (1f - fx.shadowLift)).coerceIn(0f, 1f)
+            val b = a + effContrast * (s - a)
+            val lifted = (effLift + b * (1f - effLift)).coerceIn(0f, 1f)
             (lifted * 255f + 0.5f).toInt().coerceIn(0, 255)
         }
 
@@ -459,8 +477,8 @@ object Tone {
                     val dv = cr - 128f
                     val isSkin = cb in 75..128 && cr in 132..176
                     val sat = if (isSkin) fx.satSkin else fx.sat
-                    val wu = fx.shiftCb + if (isSkin) -1.0f else 0f
-                    val wv = fx.shiftCr + if (isSkin) 1.0f else 0f
+                    val wu = fx.shiftCb - warmOffset * 12f + if (isSkin) -1.0f else 0f
+                    val wv = fx.shiftCr + warmOffset * 11f + if (isSkin) 1.0f else 0f
                     val nu = (128f + du * sat + wu).toInt().coerceIn(0, 255)
                     val nv = (128f + dv * sat + wv).toInt().coerceIn(0, 255)
                     data[uOff + i] = nu.toByte()

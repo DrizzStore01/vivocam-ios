@@ -23,6 +23,90 @@ object PortraitEngine {
         Segmentation.getClient(opts)
     }
 
+    private val streamSegmenter by lazy {
+        val opts = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
+            .build()
+        Segmentation.getClient(opts)
+    }
+
+    data class StreamMask(val bytes: ByteArray, val width: Int, val height: Int)
+
+    /**
+     * Fast real-time STREAM_MODE segmentation on subsampled I420 frame (e.g. 720x540 -> 180x135)
+     * returning a portrait-oriented 0..255 alpha mask for the GPU live viewfinder shader.
+     */
+    fun segmentStreamMask(
+        i420: ByteArray,
+        srcW: Int,
+        srcH: Int,
+        rotation: Int,
+        isFrontCamera: Boolean
+    ): StreamMask? {
+        val ySize = srcW * srcH
+        val uvSize = (srcW / 2) * (srcH / 2)
+        if (srcW < 64 || srcH < 64 || i420.size < ySize + uvSize * 2) return null
+
+        var rawBmp: Bitmap? = null
+        var orientedBmp: Bitmap? = null
+        return try {
+            // Subsample 4x (720x540 -> 180x135) for ultra-fast ~20ms ML Kit inference
+            val subW = srcW / 4
+            val subH = srcH / 4
+            val px = IntArray(subW * subH)
+            val cw = srcW / 2
+            val uOff = ySize
+            val vOff = ySize + uvSize
+            for (oy in 0 until subH) {
+                val sy = oy * 4
+                val yRow = sy * srcW
+                val uvRow = (sy / 2) * cw
+                val dstRow = oy * subW
+                for (ox in 0 until subW) {
+                    val sx = ox * 4
+                    val yv = i420[yRow + sx].toInt() and 0xFF
+                    val cb = (i420[uOff + uvRow + (sx / 2)].toInt() and 0xFF) - 128
+                    val cr = (i420[vOff + uvRow + (sx / 2)].toInt() and 0xFF) - 128
+                    val r = (yv + ((359 * cr) shr 8)).coerceIn(0, 255)
+                    val g = (yv - ((88 * cb + 183 * cr) shr 8)).coerceIn(0, 255)
+                    val b = (yv + ((454 * cb) shr 8)).coerceIn(0, 255)
+                    px[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            rawBmp = Bitmap.createBitmap(px, subW, subH, Bitmap.Config.ARGB_8888)
+            orientedBmp = if (rotation == 0 && !isFrontCamera) {
+                rawBmp
+            } else {
+                val m = android.graphics.Matrix().apply {
+                    if (rotation != 0) postRotate(rotation.toFloat())
+                    if (isFrontCamera) postScale(-1f, 1f)
+                }
+                Bitmap.createBitmap(rawBmp, 0, 0, subW, subH, m, false)
+            }
+
+            val input = InputImage.fromBitmap(orientedBmp, 0)
+            val res = Tasks.await(streamSegmenter.process(input), 400, TimeUnit.MILLISECONDS)
+            val buf = res.buffer
+            val mw = res.width
+            val mh = res.height
+            buf.rewind()
+            val out = ByteArray(mw * mh)
+            for (i in out.indices) {
+                val conf = buf.float
+                val a = ((conf - 0.35f) / 0.40f).coerceIn(0f, 1f)
+                out[i] = (a * 255f).roundToInt().coerceIn(0, 255).toByte()
+            }
+            StreamMask(out, mw, mh)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (orientedBmp != null && orientedBmp != rawBmp) {
+                try { orientedBmp.recycle() } catch (_: Throwable) {}
+            }
+            try { rawBmp?.recycle() } catch (_: Throwable) {}
+        }
+    }
+
     /**
      * Applies AI Portrait bokeh to `src` (portrait-oriented ARGB_8888 Bitmap).
      * Returns a newly composited Bitmap, or `src` unchanged if no clear subject is found.

@@ -43,7 +43,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.video.FallbackStrategy
@@ -92,8 +94,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var btnFormatPill: LinearLayout
     private lateinit var txtFormatMain: TextView
     private lateinit var txtFormatSub: TextView
+    private lateinit var modeTrack: LinearLayout
     private lateinit var tabPortrait: TextView
     private lateinit var tabPhoto: TextView
+    private lateinit var zoomDial: ZoomDialView
+    private lateinit var stylesPad: StylesPadView
+    private lateinit var menuBtnAiMode: LinearLayout
+    private lateinit var menuTxtAiMode: TextView
+    private lateinit var menuBtnQrToggle: LinearLayout
+    private lateinit var menuTxtQrToggle: TextView
 
     // iOS 26 Liquid Glass Pop-Out Card Menu views
     private lateinit var ios26MenuCard: LinearLayout
@@ -159,12 +168,19 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var portraitMode = false
     private var portraitFStop = 2.8f
     private val fStops = floatArrayOf(1.4f, 2.0f, 2.8f, 4.0f, 5.6f, 8.0f)
+    private var styleToneOffset = 0f
+    private var styleWarmOffset = 0f
+    private var aiModeIndex = 0 // 0=AUTO, 1=NIGHT, 2=PORTRAIT, 3=FOOD, 4=OUTDOOR, 5=OFF
+    private var qrScanEnabled = true
     @Volatile private var currentScene: AiScene = AiScene.AUTO
     private var aeAfLocked = false
     private var lastAiScanMs = 0L
+    private var lastPortraitMaskMs = 0L
+    @Volatile private var portraitMaskBusy = false
     @Volatile private var qrScanBusy = false
     private var lastQrResult: QrResult? = null
     private var wasFlatAligned = false
+    private val hideZoomDial = Runnable { collapseZoomDial() }
 
     // ---- Video mode state ----
     private var videoMode = false
@@ -202,6 +218,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var evBase = 0
     private var evActive = false
     private val hideEv = Runnable {
+        if (aeAfLocked) {
+            evActive = false
+            evLabel.visibility = View.GONE
+            overlayView.focusAlpha = 0.72f
+            overlayView.invalidate()
+            return@Runnable
+        }
         evActive = false
         evLabel.visibility = View.GONE
         ValueAnimator.ofFloat(overlayView.focusAlpha, 0f).apply {
@@ -241,6 +264,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         liveOn = prefs.getBoolean("live_on", true)
         portraitMode = prefs.getBoolean("portrait_mode", false)
         portraitFStop = prefs.getFloat("portrait_fstop", 2.8f)
+        styleToneOffset = prefs.getFloat("style_tone_off", 0f)
+        styleWarmOffset = prefs.getFloat("style_warm_off", 0f)
+        aiModeIndex = prefs.getInt("ai_mode_idx", 0)
+        qrScanEnabled = prefs.getBoolean("qr_scan_en", true)
         flashMode = prefs.getInt("flash_mode", ImageCapture.FLASH_MODE_OFF)
         timerSeconds = prefs.getInt("timer_seconds", 0)
         aspectMode = prefs.getInt("aspect_mode", 0)
@@ -264,6 +291,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             .putBoolean("live_on", liveOn)
             .putBoolean("portrait_mode", portraitMode)
             .putFloat("portrait_fstop", portraitFStop)
+            .putFloat("style_tone_off", styleToneOffset)
+            .putFloat("style_warm_off", styleWarmOffset)
+            .putInt("ai_mode_idx", aiModeIndex)
+            .putBoolean("qr_scan_en", qrScanEnabled)
             .putInt("flash_mode", flashMode)
             .putInt("timer_seconds", timerSeconds)
             .putInt("aspect_mode", aspectMode)
@@ -299,8 +330,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         btnFormatPill = findViewById(R.id.btnFormatPill)
         txtFormatMain = findViewById(R.id.txtFormatMain)
         txtFormatSub = findViewById(R.id.txtFormatSub)
+        modeTrack = findViewById(R.id.modeTrack)
         tabPortrait = findViewById(R.id.tabVideo)
         tabPhoto = findViewById(R.id.tabPhoto)
+        zoomDial = findViewById(R.id.zoomDial)
+        stylesPad = findViewById(R.id.stylesPad)
+        menuBtnAiMode = findViewById(R.id.menuBtnAiMode)
+        menuTxtAiMode = findViewById(R.id.menuTxtAiMode)
+        menuBtnQrToggle = findViewById(R.id.menuBtnQrToggle)
+        menuTxtQrToggle = findViewById(R.id.menuTxtQrToggle)
         recTimerPill = findViewById(R.id.recTimerPill)
         z05Btn = findViewById(R.id.z05)
 
@@ -380,6 +418,23 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         btnFlash.setOnClickListener { cycleFlash() }
         btnMenuDots.setOnClickListener { toggleIos26Menu(targetSubPanel = 0) }
+        // Center-Locked Sliding Mode Carousel: swipe left/right on modePill or tap labels
+        val modePillView = findViewById<View>(R.id.modePill)
+        var modeDownX = 0f
+        modePillView.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { modeDownX = ev.rawX; false }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.rawX - modeDownX
+                    if (abs(dx) > dp(22f)) {
+                        modePillView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        setPortraitMode(dx > 0f)
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
         tabPortrait.setOnClickListener {
             tabPortrait.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             setPortraitMode(true)
@@ -391,6 +446,37 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } else {
                 toggleIos26Menu(targetSubPanel = 0)
             }
+        }
+
+        // Photographic Styles 2D Control Pad (Tone x Warmth)
+        stylesPad.toneValue = styleToneOffset
+        stylesPad.warmValue = styleWarmOffset
+        stylesPad.onPadChanged = { tVal, wVal, fromUser ->
+            styleToneOffset = tVal
+            styleWarmOffset = wVal
+            preview.styleToneOffset = tVal
+            preview.styleWarmOffset = wVal
+            effectSubTxt.text = String.format(Locale.US, "TONE %+d · WARMTH %+d", (tVal * 50).toInt(), (wVal * 50).toInt())
+            if (fromUser) savePreferences()
+        }
+
+        // Manual AI Mode & QR Scanner toggles
+        menuBtnAiMode.setOnClickListener {
+            aiModeIndex = (aiModeIndex + 1) % 6
+            menuBtnAiMode.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            applyManualAiScene()
+            updateToggles()
+            savePreferences()
+        }
+        menuBtnQrToggle.setOnClickListener {
+            qrScanEnabled = !qrScanEnabled
+            menuBtnQrToggle.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (!qrScanEnabled) {
+                lastQrResult = null
+                qrActionPill.visibility = View.GONE
+            }
+            updateToggles()
+            savePreferences()
         }
         fStopBadge.setOnClickListener {
             fStopBadge.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -429,55 +515,51 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
-        // 1x, 2x, 4x zoom buttons + horizontal Zoom Ruler Wheel drag gesture
+        // 1x, 2x, 4x zoom buttons + expandable visible iOS Zoom Ruler Wheel
         zooms.forEachIndexed { i, v ->
             v.setOnClickListener {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 animateLensAndPerspective(targetZoom = zoomTargets[i], targetPersp = PerspectiveConfig.NONE, to05x = false)
             }
+            v.setOnLongClickListener {
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                expandZoomDial()
+                true
+            }
+        }
+        zoomDial.onZoomChanged = { z ->
+            zoomAnim?.cancel()
+            if (is05xModeActive) {
+                is05xModeActive = false
+                currentPerspective = PerspectiveConfig.NONE
+                updateEffectLayerVisibility()
+            }
+            setZoom(z)
+            ui.removeCallbacks(hideZoomDial)
+        }
+        zoomDial.onDialInteractionEnd = {
+            ui.removeCallbacks(hideZoomDial)
+            ui.postDelayed(hideZoomDial, 1300)
         }
         val zoomRowView = findViewById<View>(R.id.zoomRow)
         var zoomDragStartX = 0f
-        var zoomDragStartRatio = 1f
-        var zoomDragging = false
-        var lastTickStep = 1
         zoomRowView.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    zoomDragStartX = ev.rawX
-                    zoomDragStartRatio = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
-                    zoomDragging = false
-                    lastTickStep = zoomDragStartRatio.toInt()
-                    false
-                }
+                MotionEvent.ACTION_DOWN -> { zoomDragStartX = ev.rawX; false }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - zoomDragStartX
-                    if (zoomDragging || abs(dx) > dp(12f)) {
-                        zoomDragging = true
-                        zoomAnim?.cancel()
-                        if (is05xModeActive) {
-                            is05xModeActive = false
-                            currentPerspective = PerspectiveConfig.NONE
-                            updateEffectLayerVisibility()
-                        }
-                        val factor = exp((dx / dp(80f)).toDouble()).toFloat()
-                        val targetZ = (zoomDragStartRatio * factor).coerceIn(1f, 8f)
-                        setZoom(targetZ)
-                        val stepNow = targetZ.toInt()
-                        if (stepNow != lastTickStep) {
-                            lastTickStep = stepNow
-                            zoomRowView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        }
+                    if (abs(ev.rawX - zoomDragStartX) > dp(14f)) {
+                        expandZoomDial()
                         true
                     } else false
                 }
-                else -> zoomDragging
+                else -> false
             }
         }
 
         // 6 buttons inside the iOS 26 Liquid Glass Pop-Out Card Menu
         findViewById<View>(R.id.menuBtnFlash).setOnClickListener { cycleFlash() }
         findViewById<View>(R.id.menuBtnLive).setOnClickListener {
+            if (portraitMode) { toast("Live Photo tidak tersedia di mode Portrait"); return@setOnClickListener }
             liveOn = !liveOn
             updateToggles()
             savePreferences()
@@ -538,6 +620,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         updateToggles()
+        applyManualAiScene()
         updatePortraitUi()
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -651,7 +734,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val zoomBottomY = (topBarH + (screenW * 4 / 3) - dp(48f).toInt()).coerceIn(dp(200f).toInt(), screenH - dp(190f).toInt())
         (findViewById<View>(R.id.zoomRow).layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY
-        (qrActionPill.layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY - dp(42f).toInt()
+        (zoomDial.layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY - dp(5f).toInt()
+        (qrActionPill.layoutParams as FrameLayout.LayoutParams).topMargin = zoomBottomY - dp(44f).toInt()
         (liveBadge.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
         (evLabel.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
         (sceneBadge.layoutParams as FrameLayout.LayoutParams).topMargin = maxOf(topBarH + dp(12f).toInt(), dp(64f).toInt())
@@ -842,6 +926,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun updateEffectLayerVisibility() {
         preview.effect = currentEffect
         preview.perspective = currentPerspective
+        preview.styleToneOffset = styleToneOffset
+        preview.styleWarmOffset = styleWarmOffset
+        preview.aiScene = currentScene
+        preview.portraitActive = portraitMode
+        preview.portraitFStop = portraitFStop
     }
 
     private fun refreshEffectsCarouselSelection() {
@@ -951,11 +1040,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         btnLiveTop.setImageResource(if (liveOn) R.drawable.ic_live_ios26 else R.drawable.ic_live_off)
         btnLiveTop.setColorFilter(if (liveOn) yellow else white)
-        menuIconLive.setImageResource(if (liveOn) R.drawable.ic_live_ios26 else R.drawable.ic_live_off)
-        menuIconLive.setColorFilter(if (liveOn) yellow else white)
-        menuCircleLive.setBackgroundResource(if (liveOn) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
-        menuTxtLive.text = if (liveOn) "LIVE" else "LIVE OFF"
-        menuTxtLive.setTextColor(if (liveOn) yellow else white)
+        menuIconLive.setImageResource(if (liveOn && !portraitMode) R.drawable.ic_live_ios26 else R.drawable.ic_live_off)
+        menuIconLive.setColorFilter(if (liveOn && !portraitMode) yellow else white)
+        menuCircleLive.setBackgroundResource(if (liveOn && !portraitMode) R.drawable.liquid_glass_circle_active else R.drawable.liquid_glass_circle)
+        menuTxtLive.text = if (portraitMode) "NO LIVE" else if (liveOn) "LIVE" else "LIVE OFF"
+        menuTxtLive.setTextColor(if (liveOn && !portraitMode) yellow else white)
+
+        val aiLabels = arrayOf("AI: AUTO", "AI: NIGHT", "AI: PORTRAIT", "AI: FOOD", "AI: OUTDOOR", "AI: OFF")
+        menuTxtAiMode.text = aiLabels[aiModeIndex.coerceIn(0, 5)]
+        menuTxtAiMode.setTextColor(if (aiModeIndex == 5) white else yellow)
+        menuTxtQrToggle.text = if (qrScanEnabled) "QR: ON" else "QR: OFF"
+        menuTxtQrToggle.setTextColor(if (qrScanEnabled) yellow else white)
 
         val timerActive = timerSeconds > 0
         menuIconTimer.setColorFilter(if (timerActive) yellow else white)
@@ -1061,26 +1156,45 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val trayOpen = menuOpen && subPanelMode == 1
                     val nowMs = System.currentTimeMillis()
                     val needAi = nowMs - lastAiScanMs > 750L
-                    if (liveOn || trayOpen || needAi) {
+                    val needLiveMask = portraitMode && (nowMs - lastPortraitMaskMs > 55L)
+                    if ((liveOn && !portraitMode) || trayOpen || needAi || needLiveMask) {
                         live.onFrame(img)
                         val lf = live.latestFrame
                         if (lf != null) {
-                            if (trayOpen) onRealtimeEffectFrame(lf, live.width, live.height, live.rotation)
+                            val w = live.width; val h = live.height; val rot = live.rotation
+                            val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+                            if (trayOpen) onRealtimeEffectFrame(lf, w, h, rot)
+                            if (needLiveMask && !portraitMaskBusy) {
+                                portraitMaskBusy = true
+                                lastPortraitMaskMs = nowMs
+                                val frameCopy = lf.data
+                                previewFxExec.execute {
+                                    try {
+                                        val mask = PortraitEngine.segmentStreamMask(frameCopy, w, h, rot, isFront)
+                                        if (mask != null && portraitMode) {
+                                            preview.updatePortraitMask(mask.bytes, mask.width, mask.height)
+                                        }
+                                    } finally {
+                                        portraitMaskBusy = false
+                                    }
+                                }
+                            }
                             if (needAi) {
                                 lastAiScanMs = nowMs
-                                val scene = SceneAnalyzer.classifyI420(lf.data, live.width, live.height, lf.luma)
-                                currentScene = scene
-                                runOnUiThread { updateSceneBadgeUi() }
-                                if (!qrScanBusy) {
+                                if (aiModeIndex == 0) {
+                                    currentScene = SceneAnalyzer.classifyI420(lf.data, w, h, lf.luma)
+                                    preview.aiScene = currentScene
+                                    runOnUiThread { updateSceneBadgeUi() }
+                                }
+                                if (qrScanEnabled && !qrScanBusy) {
                                     qrScanBusy = true
-                                    val w = live.width; val h = live.height; val rot = live.rotation
                                     val bytes = lf.data
                                     previewFxExec.execute {
                                         try {
                                             val qr = QrScanner.scanI420(bytes, w, h, rot)
                                             runOnUiThread {
                                                 lastQrResult = qr
-                                                if (qr != null) {
+                                                if (qr != null && qrScanEnabled) {
                                                     qrActionPill.text = qr.label
                                                     qrActionPill.visibility = View.VISIBLE
                                                 } else {
@@ -1225,7 +1339,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    // ---------- iOS focus square + AE/AF Lock + vertical sun EV slider ----------
+    // ---------- iOS focus square + true hardware AE/AF Lock + vertical sun EV slider ----------
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun focusAt(x: Float, y: Float, lockAeAf: Boolean = false) {
         val c = camera ?: return
         val clampedX = x.coerceIn(dp(36f), overlayView.width - dp(36f))
@@ -1237,6 +1352,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val builder = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
         if (lockAeAf) builder.disableAutoCancel() else builder.setAutoCancelDuration(4, TimeUnit.SECONDS)
         c.cameraControl.startFocusAndMetering(builder.build())
+
+        // Lock/Unlock hardware Camera2 AE & AWB so exposure & white balance NEVER drift on movement or light shifts!
+        try {
+            val cam2Ctrl = Camera2CameraControl.from(c.cameraControl)
+            if (lockAeAf) {
+                cam2Ctrl.setCaptureRequestOptions(
+                    CaptureRequestOptions.Builder()
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
+                        .build()
+                )
+            } else {
+                cam2Ctrl.clearCaptureRequestOptions()
+            }
+        } catch (_: Throwable) {}
+
         aeAfLocked = lockAeAf
         updateSceneBadgeUi()
 
@@ -1376,7 +1507,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         busy = true
         pressAnim()
         shutter.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        val useIphoneFlashSequence = liveOn &&
+        val useLive = liveOn && !portraitMode
+        val useIphoneFlashSequence = useLive &&
             lensFacing == CameraSelector.LENS_FACING_BACK &&
             cam.cameraInfo.hasFlashUnit() &&
             (flashMode == ImageCapture.FLASH_MODE_ON || (flashMode == ImageCapture.FLASH_MODE_AUTO && live.avgLuma < 85))
@@ -1447,7 +1579,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun captureNormal(ic: ImageCapture) {
-        val shot = Shot(liveOn)
+        val shot = Shot(liveOn && !portraitMode)
         if (shot.withLive) {
             shutter.alpha = 0.5f
             setBadge(true)
@@ -1505,6 +1637,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val chosenScene = currentScene
         val chosenPortrait = portraitMode
         val chosenFStop = portraitFStop
+        val chosenToneOff = styleToneOffset
+        val chosenWarmOff = styleWarmOffset
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         procExec.execute {
             val temps = ArrayList<File>()
@@ -1518,7 +1652,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     val mp4 = File(cacheDir, "live_${System.nanoTime()}.mp4"); temps.add(mp4)
                     mappedOffUs = LiveEncoder.encode(
                         frames, shot.w, shot.h, shot.rot, mp4,
-                        chosenEffect, shot.offUs, isFront, chosenPersp
+                        chosenEffect, shot.offUs, isFront, chosenPersp,
+                        chosenToneOff, chosenWarmOff
                     )
                     frames.clear()
                     if (mappedOffUs >= 0L && mp4.exists()) {
@@ -1528,7 +1663,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
                 var jpegFile = photo
                 val toned = File(cacheDir, "tone_${System.nanoTime()}.jpg"); temps.add(toned)
-                if (Tone.apply(photo, toned, chosenEffect, chosenPersp, chosenHeic24, chosenAspect, chosenScene, chosenPortrait, chosenFStop)) jpegFile = toned
+                if (Tone.apply(photo, toned, chosenEffect, chosenPersp, chosenHeic24, chosenAspect, chosenScene, chosenPortrait, chosenFStop, chosenToneOff, chosenWarmOff)) jpegFile = toned
                 var jpeg = jpegFile.readBytes()
                 var isLive = false
                 if (mp4Bytes != null) {
@@ -1566,27 +1701,87 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
 
+    private fun expandZoomDial() {
+        val z = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
+        val maxZ = camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 8f
+        zoomDial.maxZoom = maxZ.coerceAtLeast(2f)
+        zoomDial.zoomRatio = z
+        if (zoomDial.visibility != View.VISIBLE) {
+            findViewById<View>(R.id.zoomRow).animate().alpha(0f).scaleX(0.85f).setDuration(140).withEndAction {
+                findViewById<View>(R.id.zoomRow).visibility = View.INVISIBLE
+            }.start()
+            zoomDial.visibility = View.VISIBLE
+            zoomDial.alpha = 0f
+            zoomDial.scaleX = 0.88f
+            zoomDial.animate().alpha(1f).scaleX(1f).setDuration(200).setInterpolator(OvershootInterpolator(1.2f)).start()
+        }
+        ui.removeCallbacks(hideZoomDial)
+        ui.postDelayed(hideZoomDial, 2200)
+    }
+
+    private fun collapseZoomDial() {
+        if (zoomDial.visibility != View.VISIBLE) return
+        zoomDial.animate().alpha(0f).scaleX(0.88f).setDuration(160).withEndAction {
+            zoomDial.visibility = View.GONE
+            val zr = findViewById<View>(R.id.zoomRow)
+            zr.visibility = View.VISIBLE
+            zr.alpha = 0f
+            zr.scaleX = 0.88f
+            zr.animate().alpha(1f).scaleX(1f).setDuration(180).setInterpolator(DecelerateInterpolator()).start()
+        }.start()
+    }
+
+    private fun applyManualAiScene() {
+        currentScene = when (aiModeIndex) {
+            1 -> AiScene.NIGHT
+            2 -> AiScene.PORTRAIT
+            3 -> AiScene.FOOD
+            4 -> AiScene.SKY_OUTDOOR
+            else -> AiScene.AUTO
+        }
+        preview.aiScene = currentScene
+        updateSceneBadgeUi()
+    }
+
     private fun setPortraitMode(portrait: Boolean) {
         if (busy || portrait == portraitMode) return
         portraitMode = portrait
-        updatePortraitUi()
+        if (!portrait) preview.clearPortraitMask()
+        updatePortraitUi(animate = true)
+        updateToggles()
+        updateEffectLayerVisibility()
         savePreferences()
     }
 
-    private fun updatePortraitUi() {
+    private fun updatePortraitUi(animate: Boolean = false) {
         val yellow = 0xFFFFD60A.toInt(); val white = 0xE6FFFFFF.toInt()
         tabPhoto.setTextColor(if (portraitMode) white else yellow)
         tabPortrait.setTextColor(if (portraitMode) yellow else white)
-        tabPhoto.setBackgroundResource(if (portraitMode) 0 else R.drawable.liquid_mode_active_pill)
-        tabPortrait.setBackgroundResource(if (portraitMode) R.drawable.liquid_mode_active_pill else 0)
+
+        // Slide modeTrack so the active tab sits dead-center inside the fixed liquid_mode_active_pill!
+        val targetTx = if (portraitMode) dp(47f) else -dp(47f)
+        if (animate) {
+            modeTrack.animate().translationX(targetTx).setDuration(240).setInterpolator(OvershootInterpolator(1.05f)).start()
+        } else {
+            modeTrack.translationX = targetTx
+        }
+
+        // Remove Live Photo button in Portrait Mode just like iPhone
+        btnLiveTop.visibility = if (portraitMode) View.GONE else View.VISIBLE
         fStopBadge.visibility = if (portraitMode) View.VISIBLE else View.GONE
         fStopBadge.text = String.format(Locale.US, "f/%.1f", portraitFStop)
+        preview.portraitActive = portraitMode
+        preview.portraitFStop = portraitFStop
     }
 
     private fun updateSceneBadgeUi() {
         if (aeAfLocked) {
-            sceneBadge.text = "AE/AF LOCK"
+            sceneBadge.text = "🔒 AE/AF LOCK"
             sceneBadge.visibility = View.VISIBLE
+            return
+        }
+        if (aiModeIndex == 5) {
+            sceneBadge.visibility = View.GONE
             return
         }
         val b = currentScene.badge

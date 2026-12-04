@@ -137,6 +137,12 @@
             android:textSize="11sp" android:background="@drawable/zoom_inactive_ios26"/>
     </LinearLayout>
 
+    <!-- Visible iOS Zoom Ruler Wheel Dial (expands when swiping or long-pressing zoomRow) -->
+    <com.vivocam.ios.ZoomDialView android:id="@+id/zoomDial"
+        android:layout_width="230dp" android:layout_height="46dp"
+        android:layout_gravity="top|center_horizontal"
+        android:visibility="gone" />
+
     <!-- 7) iOS 26 Bottom Controls Deck (Shutter sits ABOVE the bottom row; Round Thumb + VIDEO|PHOTO Pill + Round Flip sit at the very bottom) -->
     <LinearLayout android:id="@+id/bottomControlsDeck"
         android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -164,25 +170,34 @@
                     android:scaleType="centerCrop" />
             </FrameLayout>
 
-            <!-- iOS 26 Two-Tab Mode Switcher Pill ("PORTRAIT" | "PHOTO") -->
-            <LinearLayout android:id="@+id/modePill"
-                android:layout_width="wrap_content" android:layout_height="38dp"
+            <!-- iOS 26 Center-Locked Sliding Mode Carousel ("PORTRAIT" | "PHOTO") -->
+            <FrameLayout android:id="@+id/modePill"
+                android:layout_width="206dp" android:layout_height="38dp"
                 android:layout_gravity="center"
                 android:background="@drawable/liquid_glass_pill"
-                android:gravity="center_vertical" android:orientation="horizontal"
-                android:padding="3dp">
-                <TextView android:id="@+id/tabVideo"
+                android:clipChildren="true">
+                <!-- Fixed center glass highlight pill -->
+                <View android:id="@+id/modeCenterHighlight"
+                    android:layout_width="94dp" android:layout_height="32dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/liquid_mode_active_pill" />
+                <!-- Sliding track holding PORTRAIT & PHOTO -->
+                <LinearLayout android:id="@+id/modeTrack"
                     android:layout_width="wrap_content" android:layout_height="match_parent"
-                    android:gravity="center" android:paddingHorizontal="16dp"
-                    android:text="PORTRAIT" android:textColor="#E6FFFFFF"
-                    android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.06" />
-                <TextView android:id="@+id/tabPhoto"
-                    android:layout_width="wrap_content" android:layout_height="match_parent"
-                    android:background="@drawable/liquid_mode_active_pill"
-                    android:gravity="center" android:paddingHorizontal="18dp"
-                    android:text="PHOTO" android:textColor="#FFD60A"
-                    android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.06" />
-            </LinearLayout>
+                    android:layout_gravity="center"
+                    android:gravity="center_vertical" android:orientation="horizontal">
+                    <TextView android:id="@+id/tabVideo"
+                        android:layout_width="94dp" android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="PORTRAIT" android:textColor="#E6FFFFFF"
+                        android:textSize="11.5sp" android:textStyle="bold" android:letterSpacing="0.06" />
+                    <TextView android:id="@+id/tabPhoto"
+                        android:layout_width="94dp" android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="PHOTO" android:textColor="#FFD60A"
+                        android:textSize="11.5sp" android:textStyle="bold" android:letterSpacing="0.06" />
+                </LinearLayout>
+            </FrameLayout>
 
             <!-- Round Liquid Glass Camera Flip Button -->
             <ImageView android:id="@+id/btnFlip"
@@ -333,7 +348,7 @@
 
             <!-- Quick Bottom Capsule Button inside Liquid Glass Menu: 0.5x PERSPECTIVE WARP -->
             <LinearLayout android:id="@+id/menuBtnPerspective"
-                android:layout_width="match_parent" android:layout_height="40dp"
+                android:layout_width="match_parent" android:layout_height="38dp"
                 android:background="@drawable/liquid_glass_pill"
                 android:gravity="center" android:orientation="horizontal"
                 android:paddingHorizontal="16dp">
@@ -342,6 +357,32 @@
                     android:text="0.5x PERSPECTIVE · OFF"
                     android:textColor="#FFFFFF" android:textSize="11.5sp"
                     android:textStyle="bold" android:letterSpacing="0.08" />
+            </LinearLayout>
+
+            <!-- Manual AI Mode & QR Scanner Controls -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="36dp"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+                <LinearLayout android:id="@+id/menuBtnAiMode"
+                    android:layout_width="0dp" android:layout_height="match_parent"
+                    android:layout_weight="1.35" android:layout_marginEnd="8dp"
+                    android:background="@drawable/liquid_glass_pill"
+                    android:gravity="center" android:paddingHorizontal="10dp">
+                    <TextView android:id="@+id/menuTxtAiMode"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="AI: AUTO" android:textColor="#FFD60A"
+                        android:textSize="11sp" android:textStyle="bold" android:letterSpacing="0.06" />
+                </LinearLayout>
+                <LinearLayout android:id="@+id/menuBtnQrToggle"
+                    android:layout_width="0dp" android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@drawable/liquid_glass_pill"
+                    android:gravity="center" android:paddingHorizontal="10dp">
+                    <TextView android:id="@+id/menuTxtQrToggle"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="QR: ON" android:textColor="#FFD60A"
+                        android:textSize="11sp" android:textStyle="bold" android:letterSpacing="0.06" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
@@ -372,6 +413,10 @@
                     android:textSize="10.5sp" android:textStyle="bold" />
                 <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
             </LinearLayout>
+            <!-- iPhone 16 / iOS 26 Photographic Styles 2D Pad (Tone x Warmth) -->
+            <com.vivocam.ios.StylesPadView android:id="@+id/stylesPad"
+                android:layout_width="160dp" android:layout_height="96dp"
+                android:layout_marginBottom="8dp" />
             <HorizontalScrollView android:id="@+id/effectsScroll"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:scrollbars="none" android:clipToPadding="false" android:paddingHorizontal="4dp">
