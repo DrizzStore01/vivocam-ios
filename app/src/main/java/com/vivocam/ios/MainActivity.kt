@@ -56,7 +56,6 @@ import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
@@ -70,8 +69,8 @@ import kotlin.math.exp
 import kotlin.math.ln
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
-    private lateinit var preview: PreviewView
-    private lateinit var effectPreviewLayer: ImageView
+    private lateinit var preview: CameraGlPreviewView
+    private var previewUseCase: Preview? = null
     private lateinit var overlayView: CameraOverlayView
     private lateinit var topScrim: View
     private lateinit var bottomScrim: View
@@ -261,7 +260,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         loadSavedPreferences()
         setContentView(R.layout.activity_main)
         preview = findViewById(R.id.preview)
-        effectPreviewLayer = findViewById(R.id.effectPreviewLayer)
         overlayView = findViewById(R.id.overlayView)
         topScrim = findViewById(R.id.topScrim)
         bottomScrim = findViewById(R.id.bottomScrim)
@@ -316,8 +314,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         seekHorizPersp = findViewById(R.id.seekHorizPersp)
         valHorizPersp = findViewById(R.id.valHorizPersp)
 
-        preview.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-        preview.scaleType = PreviewView.ScaleType.FILL_CENTER
         thumb.outlineProvider = circleOutline
         thumb.clipToOutline = true
 
@@ -562,11 +558,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        preview.onResume()
         accelSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
     }
 
     override fun onPause() {
         super.onPause()
+        preview.onPause()
         savePreferences()
         if (isRecording) stopRecording()
         sensorManager?.unregisterListener(this)
@@ -707,13 +705,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun updateEffectLayerVisibility() {
-        if (videoMode && !videoHd60) { effectPreviewLayer.visibility = View.GONE; return }
-        val needsLiveRender = currentEffect != IosEffect.ORIGINAL || currentPerspective.isActive
-        if (!needsLiveRender) {
-            effectPreviewLayer.visibility = View.GONE
-        } else {
-            effectPreviewLayer.visibility = View.VISIBLE
-        }
+        preview.effect = currentEffect
+        preview.perspective = currentPerspective
     }
 
     private fun refreshEffectsCarouselSelection() {
@@ -732,40 +725,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun onRealtimeEffectFrame(frame: Frame, w: Int, h: Int, rot: Int) {
-        val fx = currentEffect
-        val persp = currentPerspective
         val trayOpen = menuOpen && subPanelMode == 1
-        val needsLiveRender = fx != IosEffect.ORIGINAL || persp.isActive
-        if (!needsLiveRender && !trayOpen) return
-        if (previewFxBusy) return
+        if (!trayOpen) return
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastThumbUpdateMs <= 350L || previewFxBusy) return
         previewFxBusy = true
+        lastThumbUpdateMs = nowMs
         val isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
         previewFxExec.execute {
             try {
-                if (needsLiveRender) {
-                    val bmp = LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, fx, persp)
-                    if (bmp != null) {
-                        runOnUiThread {
-                            if (currentEffect != IosEffect.ORIGINAL || currentPerspective.isActive) {
-                                effectPreviewLayer.setImageBitmap(bmp)
-                                if (effectPreviewLayer.visibility != View.VISIBLE) {
-                                    effectPreviewLayer.visibility = View.VISIBLE
-                                }
-                            }
-                        }
-                    }
+                val all = IosEffect.values()
+                val thumbs = Array<Bitmap?>(all.size) { idx ->
+                    LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, all[idx], PerspectiveConfig.NONE)
                 }
-                val nowMs = System.currentTimeMillis()
-                if (trayOpen && nowMs - lastThumbUpdateMs > 350L) {
-                    lastThumbUpdateMs = nowMs
-                    val all = IosEffect.values()
-                    val thumbs = Array<Bitmap?>(all.size) { idx ->
-                        LivePreviewFilter.renderPreviewBitmap(frame.data, w, h, rot, isFront, all[idx], PerspectiveConfig.NONE)
-                    }
-                    runOnUiThread {
-                        thumbs.forEachIndexed { idx, b ->
-                            if (b != null) effectThumbViews.getOrNull(idx)?.setImageBitmap(b)
-                        }
+                runOnUiThread {
+                    thumbs.forEachIndexed { idx, b ->
+                        if (b != null) effectThumbViews.getOrNull(idx)?.setImageBitmap(b)
                     }
                 }
             } catch (_: Throwable) {
@@ -917,6 +892,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange
         )
         val pv = pvBuilder.build().also { it.setSurfaceProvider(preview.surfaceProvider) }
+        previewUseCase = pv
 
         val ic = ImageCapture.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio)
@@ -938,14 +914,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             val an = anBuilder.build()
             an.setAnalyzer(analysisExec) { img ->
                 try {
-                    live.onFrame(img)
-                    val lf = live.latestFrame
-                    if (lf != null) {
-                        onRealtimeEffectFrame(lf, live.width, live.height, live.rotation)
-                        val ve = videoEngine
-                        if (ve != null && lf.ts != lastFedFrameTs) {
-                            lastFedFrameTs = lf.ts
-                            ve.onCameraFrame(lf)
+                    val trayOpen = menuOpen && subPanelMode == 1
+                    if (liveOn || trayOpen) {
+                        live.onFrame(img)
+                        val lf = live.latestFrame
+                        if (lf != null && trayOpen) {
+                            onRealtimeEffectFrame(lf, live.width, live.height, live.rotation)
                         }
                     }
                 } finally {
@@ -992,10 +966,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         perspTransitionAnim?.cancel()
 
         is05xModeActive = to05x
-        // Keep the live render layer visible throughout the entire transition so the warp animates smoothly at 30fps
-        if (fromPersp.isActive || targetPersp.isActive) {
-            effectPreviewLayer.visibility = View.VISIBLE
-        }
 
         perspTransitionAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 430
@@ -1008,9 +978,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 } else clampedTargetZoom
                 c.cameraControl.setZoomRatio(z)
 
-                // 2) Interpolate 0.5x Perspective Warp continuously frame-by-frame
+                // 2) Interpolate 0.5x Perspective Warp continuously frame-by-frame on GPU
                 val interpCfg = PerspectiveConfig.lerp(fromPersp, targetPersp, t)
                 currentPerspective = interpCfg
+                preview.perspective = interpCfg
 
                 // 3) Sync slider positions & zoom dial UI
                 syncSliderValuesOnly(interpCfg)
@@ -1086,7 +1057,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val c = camera ?: return
         val clampedX = x.coerceIn(dp(36f), overlayView.width - dp(36f))
         val clampedY = y.coerceIn(dp(36f), overlayView.height - dp(36f))
-        val pt = preview.meteringPointFactory.createPoint(clampedX, clampedY + overlayView.y)
+        val pv = previewUseCase
+        val factory = if (pv != null) SurfaceOrientedMeteringPointFactory(preview.width.toFloat(), preview.height.toFloat(), pv)
+                      else SurfaceOrientedMeteringPointFactory(1f, 1f)
+        val pt = factory.createPoint(clampedX, clampedY + overlayView.y)
         c.cameraControl.startFocusAndMetering(
             FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
                 .setAutoCancelDuration(4, TimeUnit.SECONDS).build())
@@ -1255,7 +1229,10 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             if (!ok) { endBusy(true); return@postDelayed }
 
-            val centerPt = preview.meteringPointFactory.createPoint(preview.width / 2f, preview.height / 2f)
+            val pv = previewUseCase
+            val factory = if (pv != null) SurfaceOrientedMeteringPointFactory(preview.width.toFloat(), preview.height.toFloat(), pv)
+                          else SurfaceOrientedMeteringPointFactory(1f, 1f)
+            val centerPt = factory.createPoint(preview.width / 2f, preview.height / 2f)
             cam.cameraControl.startFocusAndMetering(
                 FocusMeteringAction.Builder(centerPt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
                     .setAutoCancelDuration(4, TimeUnit.SECONDS).build()
@@ -1445,7 +1422,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         imageCapture = null
         try {
             camera = p.bindToLifecycle(this, selector, pv, vc)
-            effectPreviewLayer.visibility = View.GONE
             updateZoomUi(1f)
         } catch (e: Exception) {
             toast("FHD tidak didukung, pindah ke HD · 60")

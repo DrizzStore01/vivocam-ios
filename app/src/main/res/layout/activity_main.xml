@@ -3,14 +3,9 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="#000000">
 
-    <!-- 1) Full-screen camera feed (visible through top & bottom translucent scrims just like iOS 26) -->
-    <androidx.camera.view.PreviewView android:id="@+id/preview"
+    <!-- 1) Full-screen GPU OpenGL ES camera feed (Effects + 0.5x Perspective at full native resolution) -->
+    <com.vivocam.ios.CameraGlPreviewView android:id="@+id/preview"
         android:layout_width="match_parent" android:layout_height="match_parent" />
-
-    <!-- 2) Real-Time Non-Freezing Live Effect + 0.5x Perspective Viewfinder Overlay -->
-    <ImageView android:id="@+id/effectPreviewLayer"
-        android:layout_width="match_parent" android:layout_height="match_parent"
-        android:scaleType="centerCrop" android:visibility="gone" />
 
     <!-- 3) Top & Bottom iOS 26 See-Through Scrims (dim areas outside active aspect frame) -->
     <View android:id="@+id/topScrim"
